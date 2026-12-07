@@ -1,0 +1,31 @@
+# Gradle / Android
+.gradle/
+.kotlin/
+build/
+captures/
+.externalNativeBuild/
+.cxx/
+*.iml
+local.properties
+
+# IDE / OS
+.idea/
+.DS_Store
+
+# Build outputs
+dist/
+*.apk
+*.aab
+*.log
+
+# Signing (never commit)
+*.jks
+*.keystore
+
+# Secrets
+.env
+pixiv_cookie.txt
+
+# Python
+__pycache__/
+*.py[cod]
