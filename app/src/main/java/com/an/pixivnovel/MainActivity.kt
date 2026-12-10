@@ -2,6 +2,8 @@ package com.an.pixivnovel
 
 import android.app.Activity
 import android.app.AlertDialog
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
 import android.graphics.BitmapFactory
@@ -52,12 +54,20 @@ class MainActivity : Activity() {
     private lateinit var startButton: Button
     private lateinit var checkCookieButton: Button
     private lateinit var shareButton: Button
+    private lateinit var exportButton: Button
+    private lateinit var actionRow: LinearLayout
     private lateinit var logView: TextView
     private lateinit var logScroll: ScrollView
     private lateinit var statusView: TextView
     private lateinit var seriesModeRadio: RadioButton
     private lateinit var singleModeRadio: RadioButton
     private var singleMode = false
+    private var normalizingUrl = false
+
+    private val pixivLinkRegex = Regex(
+        """(?:https?://)?(?:www\.)?pixiv\.net/novel/\S+""",
+        RegexOption.IGNORE_CASE
+    )
 
     private lateinit var accountBar: LinearLayout
     private lateinit var avatarView: ImageView
@@ -92,12 +102,12 @@ class MainActivity : Activity() {
 
         buildUi()
 
-        urlInput.setText(prefs.getString("last_url", ""))
-        cookieInput.setText(prefs.getString("cookie", ""))
         val savedSingle = prefs.getBoolean("single_mode", false)
         if (savedSingle) singleModeRadio.isChecked = true else seriesModeRadio.isChecked = true
         singleMode = savedSingle
         updateModeUi()
+        cookieInput.setText(prefs.getString("cookie", ""))
+        urlInput.setText(prefs.getString("last_url", ""))
 
         if (accounts.isNotEmpty()) {
             val active = accounts.firstOrNull { it.userId == activeUserId } ?: accounts.first()
@@ -134,25 +144,72 @@ class MainActivity : Activity() {
         if (intent?.action != Intent.ACTION_VIEW) return
         val data = intent.dataString?.trim().orEmpty()
         if (data.isEmpty()) return
-        val isSeries = data.contains("/novel/series/")
-        val isSingle = data.contains("/novel/show.php") ||
-            Regex("/novel/\\d+").containsMatchIn(data)
-        if (isSeries) {
+        val target = extractPixivUrl(data) ?: data
+        applyTarget(target)
+        statusView.text = if (singleMode) "已从链接填入单篇地址" else "已从链接填入系列地址"
+    }
+
+    private fun applyTarget(target: String) {
+        normalizingUrl = true
+        urlInput.setText(target)
+        urlInput.setSelection(target.length)
+        normalizingUrl = false
+        applyModeFromTarget(target)
+    }
+
+    private fun applyModeFromTarget(target: String) {
+        if (target.contains("/novel/series/")) {
             seriesModeRadio.isChecked = true
-        } else if (isSingle) {
+        } else if (target.contains("/novel/show.php") ||
+            Regex("/novel/\\d+").containsMatchIn(target)
+        ) {
             singleModeRadio.isChecked = true
         }
-        urlInput.setText(data)
-        urlInput.setSelection(urlInput.text.length)
-        statusView.text = if (singleMode) "已从链接填入单篇地址" else "已从链接填入系列地址"
+    }
+
+    private fun extractPixivUrl(text: String): String? {
+        val match = pixivLinkRegex.find(text)?.value ?: return null
+        return match.trimEnd(
+            '.', ',', ';', ':', '!', '?', ')', ']', '}', '"', '\'',
+            '。', '，', '；', '：', '！', '？', '）', '】', '》', '”', '’'
+        )
+    }
+
+    private fun pastePixivTarget() {
+        val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        val text = clipboard.primaryClip
+            ?.getItemAt(0)
+            ?.coerceToText(this)
+            ?.toString()
+            ?.trim()
+            .orEmpty()
+        if (text.isEmpty()) {
+            toast("剪贴板为空")
+            return
+        }
+        val target = extractPixivUrl(text)
+        if (target == null) {
+            if (text.matches(Regex("\\d+"))) {
+                applyTarget(text)
+                toast("已粘贴 ID")
+            } else {
+                toast("没有找到 Pixiv 链接")
+            }
+            return
+        }
+        applyTarget(target)
+        toast(
+            if (target.contains("/novel/series/")) "已识别系列链接"
+            else "已识别单篇链接"
+        )
     }
 
     private fun updateModeUi() {
         if (!::urlInput.isInitialized) return
         urlInput.hint = if (singleMode) {
-            "https://www.pixiv.net/novel/show.php?id=123456"
+            "粘贴分享文案，或输入单篇链接 / ID"
         } else {
-            "https://www.pixiv.net/novel/series/123456"
+            "粘贴分享文案，或输入系列链接 / ID"
         }
     }
 
@@ -214,8 +271,37 @@ class MainActivity : Activity() {
             background = fieldBackground()
             backgroundTintList = null
         }
-        root.addView(urlInput, LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.MATCH_PARENT, dp(48)
+        urlInput.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
+            override fun afterTextChanged(s: Editable?) {
+                if (normalizingUrl) return
+                val raw = s?.toString() ?: return
+                val extracted = extractPixivUrl(raw) ?: return
+                if (extracted != raw) {
+                    normalizingUrl = true
+                    urlInput.setText(extracted)
+                    urlInput.setSelection(extracted.length)
+                    normalizingUrl = false
+                }
+                applyModeFromTarget(extracted)
+            }
+        })
+
+        val urlRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        urlRow.addView(urlInput, LinearLayout.LayoutParams(0, dp(48), 1f))
+        urlRow.addView(actionText("粘贴") { pastePixivTarget() })
+        urlRow.addView(actionText("清除") {
+            normalizingUrl = true
+            urlInput.setText("")
+            normalizingUrl = false
+            prefs.edit().remove("last_url").apply()
+        })
+        root.addView(urlRow, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
         ).apply { bottomMargin = dp(12) })
 
         buildAccountBar()
@@ -269,11 +355,21 @@ class MainActivity : Activity() {
             LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f
         ))
 
-        shareButton = Button(this).apply {
-            text = "打开 / 分享 EPUB"
+        exportButton = Button(this).apply {
+            text = "保存到手机"
             textSize = 15f
             isAllCaps = false
-            visibility = View.GONE
+            setTextColor(Color.WHITE)
+            background = buttonBackground(Color.parseColor("#4F6DF5"))
+            backgroundTintList = null
+            stateListAnimator = null
+            elevation = 0f
+            setOnClickListener { exportEpub() }
+        }
+        shareButton = Button(this).apply {
+            text = "打开 / 分享"
+            textSize = 15f
+            isAllCaps = false
             setTextColor(Color.parseColor("#4F6DF5"))
             background = GradientDrawable().apply {
                 setColor(Color.WHITE)
@@ -285,8 +381,16 @@ class MainActivity : Activity() {
             elevation = 0f
             setOnClickListener { shareEpub() }
         }
-        root.addView(shareButton, LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.MATCH_PARENT, dp(48)
+        actionRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            visibility = View.GONE
+        }
+        actionRow.addView(exportButton, LinearLayout.LayoutParams(0, dp(48), 1f).apply {
+            rightMargin = dp(8)
+        })
+        actionRow.addView(shareButton, LinearLayout.LayoutParams(0, dp(48), 1f))
+        root.addView(actionRow, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
         ).apply { topMargin = dp(10) })
 
         setContentView(root)
@@ -659,7 +763,7 @@ class MainActivity : Activity() {
         epubPath = null
         lastLogText = ""
         logView.text = ""
-        shareButton.visibility = View.GONE
+        actionRow.visibility = View.GONE
         startButton.isEnabled = false
         startButton.alpha = 0.6f
         checkCookieButton.isEnabled = false
@@ -720,7 +824,7 @@ class MainActivity : Activity() {
             val title = obj.optString("title")
             statusView.setTextColor(Color.parseColor("#059669"))
             statusView.text = "完成：$title"
-            shareButton.visibility = View.VISIBLE
+            actionRow.visibility = View.VISIBLE
             toast("EPUB 已生成")
         } else {
             val error = obj?.optString("error").orEmpty().ifEmpty { "未知错误" }
@@ -758,6 +862,38 @@ class MainActivity : Activity() {
             raf.readFully(bytes)
             val text = String(bytes, Charsets.UTF_8)
             return if (start > 0) text.substringAfter('\n', text) else text
+        }
+    }
+
+    private fun exportEpub() {
+        val path = epubPath ?: return
+        val file = File(path)
+        if (!file.exists()) {
+            toast("EPUB 文件不存在")
+            return
+        }
+        val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "application/epub+zip"
+            putExtra(Intent.EXTRA_TITLE, file.name)
+        }
+        @Suppress("DEPRECATION")
+        startActivityForResult(intent, REQUEST_SAVE_EPUB)
+    }
+
+    @Suppress("DEPRECATION")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode != REQUEST_SAVE_EPUB || resultCode != RESULT_OK) return
+        val uri = data?.data ?: return
+        val path = epubPath ?: return
+        try {
+            contentResolver.openOutputStream(uri)?.use { output ->
+                File(path).inputStream().use { input -> input.copyTo(output) }
+            }
+            toast("已保存到所选位置")
+        } catch (e: Exception) {
+            toast("保存失败：${e.message}")
         }
     }
 
@@ -819,5 +955,9 @@ class MainActivity : Activity() {
     override fun onDestroy() {
         handler.removeCallbacks(pollRunnable)
         super.onDestroy()
+    }
+
+    companion object {
+        private const val REQUEST_SAVE_EPUB = 1001
     }
 }
