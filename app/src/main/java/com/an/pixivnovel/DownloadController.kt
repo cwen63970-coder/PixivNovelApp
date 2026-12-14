@@ -181,6 +181,8 @@ internal fun MainActivity.finishTask(
     if (obj != null && obj.optBoolean("ok")) {
         epubPath = obj.optString("epub")
         val title = obj.optString("title")
+        activeCookieInvalid = false
+        if (accounts.isNotEmpty()) updateAccountBar()
         val downloadedArray = obj.optJSONArray("downloaded")
         val downloadedPositions = downloadedArray?.let { array ->
             (0 until array.length()).map { array.optInt(it) }.toSet()
@@ -216,6 +218,10 @@ internal fun MainActivity.finishTask(
         toast(if (missing > 0) "EPUB 已生成，但有 $missing 章未成功" else "EPUB 已生成")
     } else {
         val error = obj?.optString("error").orEmpty().ifEmpty { "未知错误" }
+        if (obj?.optBoolean("authError") == true && accounts.isNotEmpty()) {
+            activeCookieInvalid = true
+            updateAccountBar()
+        }
         statusView.setTextColor(Color.parseColor("#DC2626"))
         statusView.text = "失败：$error"
         toast("任务失败，请查看运行日志")

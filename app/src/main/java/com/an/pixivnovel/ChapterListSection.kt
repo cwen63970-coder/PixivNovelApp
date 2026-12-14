@@ -283,6 +283,8 @@ internal fun MainActivity.fetchChapters() {
                         )
                     )
                 }
+                activeCookieInvalid = false
+                if (accounts.isNotEmpty()) updateAccountBar()
                 chapterListUrl = requestUrl
                 chapterSeriesTitle = obj.optString("title")
                 collectionKey = obj.optString("collectionKey")
@@ -304,6 +306,10 @@ internal fun MainActivity.fetchChapters() {
                 }
             } else {
                 val error = obj?.optString("error").orEmpty().ifEmpty { "未知错误" }
+                if (obj?.optBoolean("authError") == true && accounts.isNotEmpty()) {
+                    activeCookieInvalid = true
+                    updateAccountBar()
+                }
                 statusView.setTextColor(Color.parseColor("#DC2626"))
                 statusView.text = "获取章节列表失败：$error"
                 toast("获取章节列表失败")

@@ -139,6 +139,38 @@ def _configure_logging(log_path):
         root.addHandler(stream_handler)
 
 
+def _failure_payload(exc):
+    """把常见网络/Cookie 错误转换成界面能直接展示的中文提示。"""
+    status = getattr(getattr(exc, "response", None), "status_code", None)
+    if status in (401, 403):
+        return {
+            "ok": False,
+            "authError": True,
+            "error": (
+                "Cookie 未登录、已过期或没有权限（HTTP %s）。"
+                "请点账号栏「重新检测」，或重新粘贴 Cookie 后再试。"
+                % status
+            ),
+        }
+    if status == 429:
+        return {
+            "ok": False,
+            "authError": False,
+            "error": "Pixiv 返回 429 限流，请等待几分钟后再试。",
+        }
+    if isinstance(exc, requests_exceptions.Timeout):
+        return {
+            "ok": False,
+            "authError": False,
+            "error": "请求超时，请检查网络或 VPN 后重试。",
+        }
+    return {
+        "ok": False,
+        "authError": False,
+        "error": "%s: %s" % (type(exc).__name__, exc),
+    }
+
+
 def _sanitize_output_stem(title, fallback):
     stem = sanitize_filename_part(title or "").strip()
     # 按字节截断：中文标题按字符截断仍可能超过文件名 255 字节上限。
@@ -382,10 +414,7 @@ def fetch_series_chapters(url, base_dir, cookie="", log_path=""):
         )
     except Exception as exc:
         LOGGER.error("获取章节列表失败：%s\n%s", exc, traceback.format_exc())
-        return json.dumps(
-            {"ok": False, "error": "%s: %s" % (type(exc).__name__, exc)},
-            ensure_ascii=False,
-        )
+        return json.dumps(_failure_payload(exc), ensure_ascii=False)
 
 
 def _parse_selection(selection_json):
@@ -796,10 +825,7 @@ def run_quick(url, base_dir, cookie="", workers=2, log_path="", selection_json="
         )
     except Exception as exc:
         LOGGER.error("运行失败：%s\n%s", exc, traceback.format_exc())
-        return json.dumps(
-            {"ok": False, "error": "%s: %s" % (type(exc).__name__, exc)},
-            ensure_ascii=False,
-        )
+        return json.dumps(_failure_payload(exc), ensure_ascii=False)
 
 
 def run_single(novel_target, base_dir, cookie="", log_path=""):
@@ -920,10 +946,7 @@ def run_single(novel_target, base_dir, cookie="", log_path=""):
         )
     except Exception as exc:
         LOGGER.error("单篇运行失败：%s\n%s", exc, traceback.format_exc())
-        return json.dumps(
-            {"ok": False, "error": "%s: %s" % (type(exc).__name__, exc)},
-            ensure_ascii=False,
-        )
+        return json.dumps(_failure_payload(exc), ensure_ascii=False)
 
 
 # ---------- 自动发现合集（未建系列、靠标题标章号的作品） ----------
@@ -1389,10 +1412,7 @@ def fetch_collection_chapters(url, base_dir, cookie="", log_path=""):
         )
     except Exception as exc:
         LOGGER.error("自动发现合集失败：%s\n%s", exc, traceback.format_exc())
-        return json.dumps(
-            {"ok": False, "error": "%s: %s" % (type(exc).__name__, exc)},
-            ensure_ascii=False,
-        )
+        return json.dumps(_failure_payload(exc), ensure_ascii=False)
 
 
 def run_collection(selection_json, base_dir, cookie="", workers=2, log_path=""):
@@ -1420,10 +1440,7 @@ def run_collection(selection_json, base_dir, cookie="", workers=2, log_path=""):
         return json.dumps({"ok": True, **result}, ensure_ascii=False)
     except Exception as exc:
         LOGGER.error("合集运行失败：%s\n%s", exc, traceback.format_exc())
-        return json.dumps(
-            {"ok": False, "error": "%s: %s" % (type(exc).__name__, exc)},
-            ensure_ascii=False,
-        )
+        return json.dumps(_failure_payload(exc), ensure_ascii=False)
 
 
 def _download_avatar(scraper, user_id, base_dir, image_url):
@@ -1511,7 +1528,4 @@ def check_cookie(cookie, base_dir, log_path=""):
         )
     except Exception as exc:
         LOGGER.error("Cookie 检测异常：%s", exc)
-        return json.dumps(
-            {"ok": False, "error": "%s: %s" % (type(exc).__name__, exc)},
-            ensure_ascii=False,
-        )
+        return json.dumps(_failure_payload(exc), ensure_ascii=False)
