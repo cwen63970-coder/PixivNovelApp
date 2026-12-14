@@ -5,8 +5,8 @@ check_cookie()（账号检测），另有 fetch_series_chapters() 供界面拉�
 系列章节列表做勾选。内部复用 pixiv_novel_toolkit 的下载与成书流程。
 运行日志写入 Kotlin 指定的文件，App 轮询该文件显示进度。
 
-本文件是 App 自己的桥接层，不在 sync-python.ps1 的同步范围内；
-选章逻辑都放在这里，避免改动上游复制过来的 pixiv_novel_toolkit。
+本文件是 App 自己的桥接层，选章逻辑都放在这里；
+pixiv_novel_toolkit 来自上游，并做了少量必要修改。
 """
 
 import glob
