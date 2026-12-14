@@ -181,8 +181,7 @@ internal fun MainActivity.finishTask(
     if (obj != null && obj.optBoolean("ok")) {
         epubPath = obj.optString("epub")
         val title = obj.optString("title")
-        activeCookieInvalid = false
-        if (accounts.isNotEmpty()) updateAccountBar()
+        if (accounts.isNotEmpty()) markActiveCookieValid()
         val downloadedArray = obj.optJSONArray("downloaded")
         val downloadedPositions = downloadedArray?.let { array ->
             (0 until array.length()).map { array.optInt(it) }.toSet()
@@ -219,8 +218,7 @@ internal fun MainActivity.finishTask(
     } else {
         val error = obj?.optString("error").orEmpty().ifEmpty { "未知错误" }
         if (obj?.optBoolean("authError") == true && accounts.isNotEmpty()) {
-            activeCookieInvalid = true
-            updateAccountBar()
+            markActiveCookieInvalid()
         }
         statusView.setTextColor(Color.parseColor("#DC2626"))
         statusView.text = "失败：$error"

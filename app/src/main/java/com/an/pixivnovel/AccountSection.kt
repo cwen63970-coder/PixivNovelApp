@@ -234,7 +234,15 @@ internal fun MainActivity.checkCookie(recheck: Boolean = false) {
                 if (userId.isEmpty()) userId = "account-" + System.currentTimeMillis()
                 val avatar = obj.optString("avatar")
                 activeCookieInvalid = false
-                upsertAccount(Account(userId, name, avatar, cookie))
+                upsertAccount(
+                    Account(
+                        userId,
+                        name,
+                        avatar,
+                        cookie,
+                        System.currentTimeMillis()
+                    )
+                )
                 collapseCookieEditor()
                 if (recheck) {
                     toast(if (name.isNotEmpty()) "Cookie 仍然有效：$name" else "Cookie 仍然有效")
@@ -245,8 +253,7 @@ internal fun MainActivity.checkCookie(recheck: Boolean = false) {
                 val error = obj?.optString("error").orEmpty().ifEmpty { "未知错误" }
                 if (recheck) {
                     // 卡片上直接标出失效，用户不必打开编辑器才看得到。
-                    activeCookieInvalid = true
-                    updateAccountBar()
+                    markActiveCookieInvalid()
                     startButton.isEnabled = !taskRunning && !deleting
                     startButton.alpha = if (startButton.isEnabled) 1f else 0.6f
                     toast("当前账号 Cookie 已失效：$error")
@@ -313,6 +320,38 @@ internal fun MainActivity.restoreActiveCookie() {
     }
 }
 
+internal fun MainActivity.formatCookieCheckTime(value: Long): String {
+    if (value <= 0L) return "尚未检测"
+    return java.text.SimpleDateFormat(
+        "MM-dd HH:mm",
+        java.util.Locale.getDefault()
+    ).format(java.util.Date(value))
+}
+
+internal fun MainActivity.markActiveCookieInvalid() {
+    activeCookieInvalid = true
+    val index = accounts.indexOfFirst { it.userId == activeUserId }
+    if (index >= 0) {
+        accounts[index] = accounts[index].copy(
+            lastCheckedAt = System.currentTimeMillis()
+        )
+        saveAccounts()
+    }
+    updateAccountBar()
+}
+
+internal fun MainActivity.markActiveCookieValid() {
+    activeCookieInvalid = false
+    val index = accounts.indexOfFirst { it.userId == activeUserId }
+    if (index >= 0) {
+        accounts[index] = accounts[index].copy(
+            lastCheckedAt = System.currentTimeMillis()
+        )
+        saveAccounts()
+    }
+    updateAccountBar()
+}
+
 internal fun MainActivity.updateAccountBar() {
     val active = accounts.firstOrNull { it.userId == activeUserId } ?: accounts.firstOrNull()
     if (active == null) {
@@ -322,16 +361,19 @@ internal fun MainActivity.updateAccountBar() {
     activeUserId = active.userId
     accountBar.visibility = View.VISIBLE
     accountNameView.text = active.name.ifEmpty { "用户 " + active.userId }
+    val checkedAt = formatCookieCheckTime(active.lastCheckedAt)
     if (activeCookieInvalid) {
         accountSubView.setTextColor(Color.parseColor("#DC2626"))
-        accountSubView.text = "Cookie 已失效，请点「重新检测」或重新粘贴"
+        accountSubView.text =
+            "Cookie 已失效，请点「重新检测」或重新粘贴\n上次检测：$checkedAt"
     } else {
         accountSubView.setTextColor(Color.parseColor("#059669"))
-        accountSubView.text = if (accounts.size > 1) {
+        val base = if (accounts.size > 1) {
             "已保存 Cookie · 共 ${accounts.size} 个账号"
         } else {
             "已保存 Cookie"
         }
+        accountSubView.text = "$base\n上次检测：$checkedAt"
     }
     loadAvatar(active.avatar)
     recheckCookieButton.visibility = View.VISIBLE
@@ -394,7 +436,8 @@ internal fun MainActivity.loadAccounts() {
                         obj.optString("userId"),
                         obj.optString("name"),
                         obj.optString("avatar"),
-                        obj.optString("cookie")
+                        obj.optString("cookie"),
+                        obj.optLong("lastCheckedAt", 0L)
                     )
                 )
             }
@@ -412,6 +455,7 @@ internal fun MainActivity.saveAccounts() {
             put("name", account.name)
             put("avatar", account.avatar)
             put("cookie", account.cookie)
+            put("lastCheckedAt", account.lastCheckedAt)
         })
     }
     prefs.edit()
