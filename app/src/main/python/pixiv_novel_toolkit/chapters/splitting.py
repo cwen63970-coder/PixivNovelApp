@@ -55,6 +55,35 @@ def sanitize_filename_part(text):
     return re.sub(r'[\\/:*?"<>|]', " ", text).strip()
 
 
+# 常见文件系统（ext4/f2fs/NTFS）单个文件名上限为 255 字节。
+# 中文一字占 3 字节（UTF-8），超长章节标题按字符数截断仍会溢出，
+# 因此所有由标题生成的文件名都必须按字节截断，并留出余量。
+MAX_FILENAME_BYTES = 240
+
+
+def truncate_text_to_bytes(text, max_bytes):
+    """把文本截断到不超过 max_bytes 字节（UTF-8），截断处加省略号。"""
+    text = str(text or "")
+    if max_bytes <= 0:
+        return ""
+    encoded = text.encode("utf-8")
+    if len(encoded) <= max_bytes:
+        return text
+    ellipsis = "…"
+    budget = max_bytes - len(ellipsis.encode("utf-8"))
+    if budget <= 0:
+        return ellipsis[:max_bytes]
+    truncated = encoded[:budget].decode("utf-8", errors="ignore")
+    return truncated.rstrip(" .") + ellipsis
+
+
+def build_chapter_filename(prefix, title, extension=".txt"):
+    """生成 ``<编号> <标题>.txt`` 文件名，超长标题按字节截断。"""
+    stem = f"{prefix} {str(title or '').strip()}".strip()
+    max_stem_bytes = MAX_FILENAME_BYTES - len(extension.encode("utf-8"))
+    return truncate_text_to_bytes(stem, max_stem_bytes) + extension
+
+
 def scan_suspicious_markers(
     lines,
     export_log,

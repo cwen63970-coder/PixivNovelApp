@@ -10,6 +10,7 @@ from .novel import (
     localize_referenced_images,
     parse_novel_payload,
 )
+from ..chapters.splitting import build_chapter_filename
 from .parsing import clean_filename
 
 
@@ -70,7 +71,11 @@ def fetch_and_save_novel(
     )
 
     safe_title = clean_filename(novel["title"])
-    filepath = os.path.join(chapters_dir, f"{chapter_num} {safe_title}.txt")
+    # 超长标题按字节截断文件名（完整标题保留在 metadata.json 中），
+    # 否则中文标题超过约 80 字就会触发 File name too long。
+    filepath = os.path.join(
+        chapters_dir, build_chapter_filename(chapter_num, safe_title)
+    )
     with open(filepath, "w", encoding="utf-8") as file_obj:
         file_obj.write(content)
 

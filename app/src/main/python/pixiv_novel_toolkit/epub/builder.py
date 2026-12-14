@@ -452,6 +452,14 @@ class EpubBuilder:
                     break
         if first and parse_chapter_marker(first):
             return first, True
+        # 超长标题的文件名会被按字节截断（以 … 结尾），完整标题在首行；
+        # 章节标记解析有长度上限，这里直接用首行恢复完整标题。
+        if (
+            first
+            and fname_title.endswith("…")
+            and first.startswith(fname_title[:-1].rstrip())
+        ):
+            return first, True
         return fname_title, False
 
     def _chapter_body(self, path, display_title, skip_first=False,

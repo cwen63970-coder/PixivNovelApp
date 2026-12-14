@@ -8,6 +8,7 @@ import re
 from pixiv_novel_toolkit.chapters.splitting import (
     list_chapter_text_files,
     sanitize_filename_part,
+    truncate_text_to_bytes,
 )
 from pixiv_novel_toolkit.downloads.parsing import parse_pixiv_series_id
 from pixiv_novel_toolkit.epub.builder import EpubBuilder
@@ -44,7 +45,10 @@ def _book_output_stem(standardized_dir):
         return "全书"
 
     stem = sanitize_filename_part(title)
-    stem = re.sub(r"\s+", " ", stem).rstrip(" .")[:120].rstrip(" .")
+    # 按字节而非字符截断：120 个中文字符有 360 字节，仍会超限。
+    stem = truncate_text_to_bytes(
+        re.sub(r"\s+", " ", stem).rstrip(" ."), 200
+    ).rstrip(" .")
     if not stem:
         return "全书"
     if stem.upper() in _WINDOWS_RESERVED_STEMS:

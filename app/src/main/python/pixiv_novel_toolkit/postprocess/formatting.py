@@ -1,5 +1,6 @@
 """TXT 段落、标点与章节文件格式化。"""
 
+import json
 import logging
 import os
 import re
@@ -7,6 +8,7 @@ import shutil
 
 from pixiv_novel_toolkit.chapters.markers import chapter_number_to_chinese
 from pixiv_novel_toolkit.chapters.overlay import collect_text_overlay
+from pixiv_novel_toolkit.chapters.splitting import build_chapter_filename
 from .book_info_generator import BookInfoGenerator
 
 
@@ -72,6 +74,37 @@ class BatchTxtFileFormatter:
     def _number_to_chinese(self, number):
         return chapter_number_to_chinese(number)
 
+    def _load_metadata_titles(self):
+        """读取下载阶段 metadata.json 中的完整章节标题（按编号）。
+
+        超长标题在落盘时文件名会被按字节截断，完整标题只保留在
+        metadata 里；格式化时用它恢复正文首行的完整标题。
+        """
+        titles = {}
+        candidates = [self.input_folder, os.path.dirname(os.path.abspath(self.input_folder))]
+        for directory in candidates:
+            if not os.path.isdir(directory):
+                continue
+            for filename in sorted(os.listdir(directory)):
+                if not filename.endswith("_metadata.json"):
+                    continue
+                try:
+                    with open(
+                        os.path.join(directory, filename), encoding="utf-8"
+                    ) as file_obj:
+                        records = json.load(file_obj)
+                except (OSError, ValueError):
+                    continue
+                if not isinstance(records, dict):
+                    continue
+                for number, record in records.items():
+                    if isinstance(record, dict) and record.get("title"):
+                        try:
+                            titles[int(number)] = str(record["title"]).strip()
+                        except (TypeError, ValueError):
+                            continue
+        return titles
+
     def _archive_previous_titles(self, filenames, new_filename):
         """新章写入成功后，备份输出目录中同编号、旧标题的文件。"""
         backup_folder = os.path.join(self.output_folder, "_format_backups")
@@ -120,6 +153,7 @@ class BatchTxtFileFormatter:
             )
         logger.info(f"共发现 {len(text_files)} 个 txt 文件；punct={self.punct}")
 
+        metadata_titles = self._load_metadata_titles()
         main_chapter_count = 1
         stats_main = stats_extra = stats_skipped = stats_unpaired = 0
         for index, (text_file, input_path) in enumerate(text_files, start=1):
@@ -138,6 +172,15 @@ class BatchTxtFileFormatter:
                 stats_skipped += 1
                 continue
 
+            # 文件名中的标题可能因超长被截断（以 … 结尾）；若 metadata
+            # 里有以该截断标题开头的完整标题，恢复完整标题用于正文首行。
+            full_title = metadata_titles.get(int(prefix), "")
+            if full_title and (
+                raw_title.endswith("…")
+                and full_title.startswith(raw_title[:-1].rstrip())
+            ):
+                raw_title = full_title
+
             clean_title = re.sub(
                 r"^第[一二三四五六七八九十百千万零\d]+章\s*", "", raw_title
             ).strip()
@@ -152,7 +195,9 @@ class BatchTxtFileFormatter:
                 )
                 main_chapter_count += 1
                 stats_main += 1
-            new_filename = f"{prefix} {display_title}.txt"
+            # 文件名按字节截断（完整标题保留在正文首行），避免
+            # 超长中文标题触发 File name too long。
+            new_filename = build_chapter_filename(prefix, display_title)
             output_path = os.path.join(self.output_folder, new_filename)
             with open(input_path, "r", encoding="utf-8") as input_file:
                 new_lines = interleave_blank_lines(input_file.readlines())
