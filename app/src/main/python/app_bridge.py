@@ -28,9 +28,11 @@ from pixiv_novel_toolkit.chapters.splitting import (
     sanitize_filename_part,
     truncate_text_to_bytes,
 )
+from pixiv_novel_toolkit.downloads import load_record_rows
 from pixiv_novel_toolkit.downloads import scraper as scraper_module
 from pixiv_novel_toolkit.downloads.endpoints import novel_detail_url, series_content_url
 from pixiv_novel_toolkit.downloads.parsing import (
+    clean_filename,
     clean_html,
     parse_pixiv_novel_id,
     parse_pixiv_series_id,
@@ -137,6 +139,38 @@ def _configure_logging(log_path):
         root.addHandler(stream_handler)
 
 
+def _failure_payload(exc):
+    """把常见网络/Cookie 错误转换成界面能直接展示的中文提示。"""
+    status = getattr(getattr(exc, "response", None), "status_code", None)
+    if status in (401, 403):
+        return {
+            "ok": False,
+            "authError": True,
+            "error": (
+                "Cookie 未登录、已过期或没有权限（HTTP %s）。"
+                "请点账号栏「重新检测」，或重新粘贴 Cookie 后再试。"
+                % status
+            ),
+        }
+    if status == 429:
+        return {
+            "ok": False,
+            "authError": False,
+            "error": "Pixiv 返回 429 限流，请等待几分钟后再试。",
+        }
+    if isinstance(exc, requests_exceptions.Timeout):
+        return {
+            "ok": False,
+            "authError": False,
+            "error": "请求超时，请检查网络或 VPN 后重试。",
+        }
+    return {
+        "ok": False,
+        "authError": False,
+        "error": "%s: %s" % (type(exc).__name__, exc),
+    }
+
+
 def _sanitize_output_stem(title, fallback):
     stem = sanitize_filename_part(title or "").strip()
     # 按字节截断：中文标题按字符截断仍可能超过文件名 255 字节上限。
@@ -196,7 +230,9 @@ def _normalize_single_chapter(standardized_dir):
         with open(path, "w", encoding="utf-8") as file_obj:
             file_obj.write("\n".join(lines))
 
-        new_name = build_chapter_filename(number_match.group(1), chapter_title)
+        new_name = build_chapter_filename(
+            number_match.group(1), clean_filename(chapter_title)
+        )
         if new_name != name:
             new_path = os.path.join(standardized_dir, new_name)
             if os.path.exists(new_path):
@@ -378,10 +414,7 @@ def fetch_series_chapters(url, base_dir, cookie="", log_path=""):
         )
     except Exception as exc:
         LOGGER.error("获取章节列表失败：%s\n%s", exc, traceback.format_exc())
-        return json.dumps(
-            {"ok": False, "error": "%s: %s" % (type(exc).__name__, exc)},
-            ensure_ascii=False,
-        )
+        return json.dumps(_failure_payload(exc), ensure_ascii=False)
 
 
 def _parse_selection(selection_json):
@@ -422,12 +455,22 @@ def _parse_selection(selection_json):
 
 
 def _selection_label(positions):
-    """生成输出文件名中的选章后缀，如（第11-21章）/（已选5章）。"""
+    """生成输出文件名中的选章后缀。
+
+    连续选择用“第11-21章”；非连续选择列出实际章号，避免两次不同的
+    “已选5章”互相覆盖；章号太多时改用短哈希，保证文件名长度可控。
+    """
     if positions == list(range(positions[0], positions[-1] + 1)):
         if len(positions) == 1:
             return "（第%d章）" % positions[0]
         return "（第%d-%d章）" % (positions[0], positions[-1])
-    return "（已选%d章）" % len(positions)
+    joined = "、".join(str(position) for position in positions)
+    if len(joined) <= 30:
+        return "（已选%s章）" % joined
+    import hashlib
+
+    digest = hashlib.sha1(joined.encode("utf-8")).hexdigest()[:6]
+    return "（已选%d章-%s）" % (len(positions), digest)
 
 
 def _restore_original_chapter_numbers(standardized_dir, positions):
@@ -459,13 +502,57 @@ def _restore_original_chapter_numbers(standardized_dir, positions):
             with open(path, "w", encoding="utf-8") as file_obj:
                 file_obj.write("\n".join(lines))
         new_name = build_chapter_filename(
-            number_match.group(1), display_title
+            number_match.group(1), clean_filename(display_title)
         )
         if new_name != name:
             new_path = os.path.join(standardized_dir, new_name)
             if os.path.exists(new_path):
                 os.remove(new_path)
             os.replace(path, new_path)
+
+
+def _chapter_text_files(chapters_dir, position):
+    """返回某章号前缀下的所有正文文件（可能残留旧标题的文件）。"""
+    return sorted(glob.glob(os.path.join(chapters_dir, "%03d *.txt" % position)))
+
+
+def _chapter_positions_on_disk(chapters_dir):
+    """列出本地真正存在的正文章号，供界面只标记成功下载的章节。"""
+    positions = set()
+    try:
+        names = os.listdir(chapters_dir)
+    except OSError:
+        return []
+    for name in names:
+        match = re.match(r"^(\d{1,4})\s+.+\.txt$", name)
+        if match and int(match.group(1)) > 0:
+            positions.add(int(match.group(1)))
+    return sorted(positions)
+
+
+def _expected_chapter_count(scraper, series_id):
+    """从系列信息文件读取总章节数；读不到返回 0。"""
+    path = scraper.build_series_info_file(series_id)
+    try:
+        with open(path, "r", encoding="utf-8") as file_obj:
+            for line in file_obj:
+                if line.lstrip().startswith("章节数"):
+                    digits = re.sub(r"\D", "", line)
+                    return int(digits) if digits else 0
+    except OSError:
+        return 0
+    return 0
+
+
+def _load_record_map(csv_file):
+    """读取 records.csv 的“章号 -> 小说 ID”映射。"""
+    records = {}
+    for row in load_record_rows(csv_file):
+        try:
+            records[int(row[0])] = str(row[1]).strip()
+        except (TypeError, ValueError):
+            continue
+    return records
 
 
 def _download_selected_and_build(scraper, url, selection, workers):
@@ -528,15 +615,49 @@ def _download_selected_and_build(scraper, url, selection, workers):
         metadata_file = scraper.build_metadata_file("series", series_id)
         summary_file = scraper.build_summary_file("series", series_id)
 
+    expected_ids = {
+        item["position"]: str(item["id"]) for item in chapters
+    }
+    records = _load_record_map(csv_file)
+
+    def _needs_force(item):
+        files = _chapter_text_files(chapters_dir, item["position"])
+        if not files:
+            return False
+        # 下载器只按“011 *.txt”前缀判断可复用；必须核对记录里该章
+        # 确实属于当前列表中的小说，否则作者重排/插入章节后会把旧内容
+        # 当成新章静默成书。
+        return records.get(item["position"]) != expected_ids[item["position"]]
+
     def _download_one(item):
-        return item["position"], scraper.download_novel(
+        position = item["position"]
+        force = _needs_force(item)
+        if force:
+            LOGGER.info(
+                "第%d章本地文件与当前章节列表不一致，重新下载", position
+            )
+        ok = scraper.download_novel(
             item["id"],
-            "%03d" % item["position"],
+            "%03d" % position,
             output_folder=work_dir,
             csv_file=csv_file,
             metadata_file=metadata_file,
             summary_file=summary_file,
+            force=force,
         )
+        if ok and force:
+            # 强制重下后可能同时留下旧标题与新标题的文件，只保留最新的，
+            # 避免成书时按文件名排序选中旧正文。
+            files = _chapter_text_files(chapters_dir, position)
+            if files:
+                newest = max(files, key=os.path.getmtime)
+                for path in files:
+                    if path != newest:
+                        try:
+                            os.remove(path)
+                        except OSError:
+                            pass
+        return position, ok
 
     failed = []
     done = 0
@@ -555,6 +676,19 @@ def _download_selected_and_build(scraper, url, selection, workers):
             % "、".join(str(position) for position in sorted(failed))
         )
 
+    # 成书前再核对一次记录，防止并发写入或旧记录让章节错位。
+    records = _load_record_map(csv_file)
+    mismatched = [
+        position
+        for position, novel_id in expected_ids.items()
+        if records.get(position) != novel_id
+    ]
+    if mismatched:
+        raise RuntimeError(
+            "章节记录校验失败（第%s章）。请重新获取章节列表后再试。"
+            % "、".join(str(position) for position in sorted(mismatched))
+        )
+
     # 独立暂存目录成书，避免把之前下载的其他章节混进选章 EPUB。
     # 两个目录都放在 work_dir 直属层，封面与插图库仍可被自动找到。
     selected_src = os.path.join(work_dir, "selected_chapters_src")
@@ -564,13 +698,12 @@ def _download_selected_and_build(scraper, url, selection, workers):
             shutil.rmtree(directory)
         os.makedirs(directory)
     for position in positions:
-        matches = sorted(
-            glob.glob(os.path.join(chapters_dir, "%03d *.txt" % position))
-        )
+        matches = _chapter_text_files(chapters_dir, position)
         if not matches:
             raise RuntimeError("第%d章正文文件缺失，无法成书" % position)
+        source = max(matches, key=os.path.getmtime)
         shutil.copy2(
-            matches[0], os.path.join(selected_src, os.path.basename(matches[0]))
+            source, os.path.join(selected_src, os.path.basename(source))
         )
 
     LOGGER.info("[2/3] 标准化勾选章节")
@@ -615,6 +748,7 @@ def _download_selected_and_build(scraper, url, selection, workers):
         "txt": txt_file,
         "title": output_stem,
         "work_dir": work_dir,
+        "downloaded": positions,
     }
 
 
@@ -664,6 +798,19 @@ def run_quick(url, base_dir, cookie="", workers=2, log_path="", selection_json="
             )
 
         LOGGER.info("成书完成：%s", result.epub_file)
+        downloaded = _chapter_positions_on_disk(
+            scraper.build_chapters_dir(
+                scraper.build_series_output_dir(result.series_id)
+            )
+        )
+        expected = _expected_chapter_count(scraper, result.series_id)
+        if expected and len(downloaded) < expected:
+            LOGGER.warning(
+                "系列应有 %d 章，本地只成功保存 %d 章；"
+                "缺失章不会标记为已下载，可重新获取列表后补下",
+                expected,
+                len(downloaded),
+            )
         return json.dumps(
             {
                 "ok": True,
@@ -671,15 +818,14 @@ def run_quick(url, base_dir, cookie="", workers=2, log_path="", selection_json="
                 "txt": result.txt_file,
                 "title": os.path.splitext(os.path.basename(result.epub_file))[0],
                 "work_dir": result.work_dir,
+                "downloaded": downloaded,
+                "expected": expected,
             },
             ensure_ascii=False,
         )
     except Exception as exc:
         LOGGER.error("运行失败：%s\n%s", exc, traceback.format_exc())
-        return json.dumps(
-            {"ok": False, "error": "%s: %s" % (type(exc).__name__, exc)},
-            ensure_ascii=False,
-        )
+        return json.dumps(_failure_payload(exc), ensure_ascii=False)
 
 
 def run_single(novel_target, base_dir, cookie="", log_path=""):
@@ -800,10 +946,7 @@ def run_single(novel_target, base_dir, cookie="", log_path=""):
         )
     except Exception as exc:
         LOGGER.error("单篇运行失败：%s\n%s", exc, traceback.format_exc())
-        return json.dumps(
-            {"ok": False, "error": "%s: %s" % (type(exc).__name__, exc)},
-            ensure_ascii=False,
-        )
+        return json.dumps(_failure_payload(exc), ensure_ascii=False)
 
 
 # ---------- 自动发现合集（未建系列、靠标题标章号的作品） ----------
@@ -821,6 +964,9 @@ def _parse_chinese_number(text):
         return None
     if text.isdigit():
         return int(text)
+    # “一四四”“一〇五”这类逐位写法：按位拼接，不能只取末位。
+    if len(text) > 1 and all(char in _CN_NUMBERS for char in text):
+        return int("".join(str(_CN_NUMBERS[char]) for char in text))
     total = 0
     current = 0
     seen = False
@@ -857,6 +1003,11 @@ _CHAPTER_PATTERNS = [
 # 与内容无关的括号后缀：比标题前先剥掉，否则短标题会因共同后缀被误认同系列
 _NOISE_SUFFIX = re.compile(r"\s*[（(]\s*(?:重新上传|新)\s*[）)]\s*$")
 
+# 序章类标题没有数字章号，按章号 0 排在正文之前。
+_PROLOGUE_TITLE = re.compile(
+    r"^\s*(?:序章|序言|楔子|引子|前言)(?:[\s:：·・、.．]|$)"
+)
+
 
 def _strip_noise_suffix(title):
     text = title or ""
@@ -869,12 +1020,14 @@ def _strip_noise_suffix(title):
 
 def _extract_chapter_number(title):
     title = _strip_noise_suffix(title or "")
+    if _PROLOGUE_TITLE.match(title):
+        return 0
     leading = _LEADING_CHAPTER.match(title)
     if leading:
         if leading.group(1) == "终":
             return 10000
         number = _parse_chinese_number(leading.group(1))
-        if number:
+        if number is not None:
             return number
     for pattern in _CHAPTER_PATTERNS:
         match = pattern.search(title)
@@ -882,7 +1035,7 @@ def _extract_chapter_number(title):
             if match.group(1) == "终":
                 return 10000
             number = _parse_chinese_number(match.group(1))
-            if number:
+            if number is not None:
                 return number
     return None
 
@@ -1024,6 +1177,7 @@ def fetch_collection_chapters(url, base_dir, cookie="", log_path=""):
         )
 
         candidates = {}
+        warnings = []
 
         def add_items(payload):
             for item in _iter_novel_items(payload):
@@ -1047,8 +1201,15 @@ def fetch_collection_chapters(url, base_dir, cookie="", log_path=""):
                             candidates[str(key)] = {"id": str(key)}
                         if isinstance(value, (int, str)) and str(value).isdigit():
                             candidates.setdefault(str(value), {"id": str(value)})
+            else:
+                message = "作者作品列表返回错误：%s" % (
+                    profile.get("message") or "未知原因"
+                )
+                LOGGER.warning(message)
+                warnings.append(message)
         except Exception as exc:
             LOGGER.warning("拉取作者作品列表失败，改用标题搜索：%s", exc)
+            warnings.append("作者作品列表获取失败，可能漏掉部分篇目")
 
         # 作者列表可能只给 ID 没有标题，逐个补详情（上限 200 篇）
         missing = [
@@ -1057,6 +1218,13 @@ def fetch_collection_chapters(url, base_dir, cookie="", log_path=""):
         ]
         if missing:
             LOGGER.info("作者作品有 %d 篇缺标题，补拉详情", len(missing))
+            if len(missing) > 200:
+                message = (
+                    "作者作品过多，%d 篇缺标题未补全，可能漏掉部分篇目"
+                    % (len(missing) - 200)
+                )
+                LOGGER.warning(message)
+                warnings.append(message)
 
             def _fill(item_id):
                 try:
@@ -1093,11 +1261,16 @@ def fetch_collection_chapters(url, base_dir, cookie="", log_path=""):
                     "https://www.pixiv.net/ajax/search/novels/%s"
                     "?word=%s&order=date_d&mode=all&p=%d&s_mode=s_tag"
                     "&type=all&lang=zh"
-                    % (quote(keyword), quote(keyword), page),
+                    % (quote(keyword, safe=""), quote(keyword, safe=""), page),
                     timeout=25,
                     purpose="novel title search request",
                 )
                 if search.get("error"):
+                    message = "标题搜索返回错误：%s" % (
+                        search.get("message") or "未知原因"
+                    )
+                    LOGGER.warning(message)
+                    warnings.append(message)
                     break
                 data = ((search.get("body") or {}).get("novel") or {}).get("data") or []
                 if not data:
@@ -1108,6 +1281,7 @@ def fetch_collection_chapters(url, base_dir, cookie="", log_path=""):
                     break
         except Exception as exc:
             LOGGER.warning("标题搜索失败：%s", exc)
+            warnings.append("标题搜索失败，可能漏掉部分篇目")
 
         # 种子本身一定在列表里
         if novel_id not in candidates:
@@ -1192,9 +1366,12 @@ def fetch_collection_chapters(url, base_dir, cookie="", log_path=""):
         )
         # 章号唯一时用章号作位置（保留原始章号），否则按顺序编号
         numbers = [item["chapterNumber"] for item in matched]
+        # 0 是合法的序章章号，不能用真值判断；有 0 时改用顺序位置，
+        # 因为格式化阶段会跳过 000 前缀（保留给书籍信息文件）。
         use_numbers = (
-            all(numbers)
+            all(number is not None for number in numbers)
             and len(set(numbers)) == len(numbers)
+            and min(numbers) >= 1
             and max(numbers) < 10000
         )
         collection_key = _collection_key(author_id, book_title)
@@ -1229,15 +1406,13 @@ def fetch_collection_chapters(url, base_dir, cookie="", log_path=""):
                 "author": author,
                 "total": len(chapters),
                 "chapters": chapters,
+                "warnings": warnings,
             },
             ensure_ascii=False,
         )
     except Exception as exc:
         LOGGER.error("自动发现合集失败：%s\n%s", exc, traceback.format_exc())
-        return json.dumps(
-            {"ok": False, "error": "%s: %s" % (type(exc).__name__, exc)},
-            ensure_ascii=False,
-        )
+        return json.dumps(_failure_payload(exc), ensure_ascii=False)
 
 
 def run_collection(selection_json, base_dir, cookie="", workers=2, log_path=""):
@@ -1265,10 +1440,7 @@ def run_collection(selection_json, base_dir, cookie="", workers=2, log_path=""):
         return json.dumps({"ok": True, **result}, ensure_ascii=False)
     except Exception as exc:
         LOGGER.error("合集运行失败：%s\n%s", exc, traceback.format_exc())
-        return json.dumps(
-            {"ok": False, "error": "%s: %s" % (type(exc).__name__, exc)},
-            ensure_ascii=False,
-        )
+        return json.dumps(_failure_payload(exc), ensure_ascii=False)
 
 
 def _download_avatar(scraper, user_id, base_dir, image_url):
@@ -1356,7 +1528,4 @@ def check_cookie(cookie, base_dir, log_path=""):
         )
     except Exception as exc:
         LOGGER.error("Cookie 检测异常：%s", exc)
-        return json.dumps(
-            {"ok": False, "error": "%s: %s" % (type(exc).__name__, exc)},
-            ensure_ascii=False,
-        )
+        return json.dumps(_failure_payload(exc), ensure_ascii=False)

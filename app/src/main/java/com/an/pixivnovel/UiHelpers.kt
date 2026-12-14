@@ -68,3 +68,11 @@ internal fun MainActivity.dp(value: Int): Int =
 internal fun MainActivity.toast(message: String) {
     Toast.makeText(this, message, Toast.LENGTH_SHORT).show()
 }
+
+/** 回主线程更新界面；Activity 已销毁时丢弃，避免 BadTokenException。 */
+internal fun MainActivity.postUi(block: () -> Unit) {
+    handler.post {
+        if (isFinishing || isDestroyed) return@post
+        block()
+    }
+}

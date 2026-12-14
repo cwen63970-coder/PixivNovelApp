@@ -81,7 +81,7 @@ internal fun MainActivity.showStorageDialog() {
     Thread {
         val total = dirSize(workDir)
         val intermediate = collectIntermediateDirs().sumOf { dirSize(it) }
-        handler.post {
+        postUi {
             infoView.text =
                 "已下载内容占用 ${formatBytes(total)}，其中中间文件 " +
                 "${formatBytes(intermediate)}（标准化/校正/选章暂存副本和旧日志）。\n\n" +
@@ -89,6 +89,65 @@ internal fun MainActivity.showStorageDialog() {
                 "删除作品会删掉其全部本地文件，清空全部作品不影响 Cookie 和账号。"
         }
     }.start()
+}
+
+/**
+ * 删除时的统一收尾：删除前再次确认没有任务在跑，删除期间锁住开始按钮，
+ * 完成后按实际结果提示，并检查 Activity 是否还活着。
+ */
+internal fun MainActivity.startDelete(
+    targets: List<File>,
+    successMessage: String,
+    onSuccess: () -> Unit = {}
+) {
+    if (taskRunning || fetchingChapters || deleting) {
+        toast("任务进行中，稍后再删除")
+        return
+    }
+    deleting = true
+    startButton.isEnabled = false
+    if (chapterSectionBuilt) fetchChaptersButton.isEnabled = false
+    toast("正在删除…")
+    Thread {
+        var failed = false
+        try {
+            targets.forEach { target ->
+                if (!target.exists()) return@forEach
+                val deleted = target.deleteRecursively()
+                if (!deleted && target.exists()) failed = true
+            }
+        } catch (e: Exception) {
+            failed = true
+        }
+        postUi {
+            deleting = false
+            startButton.isEnabled = !taskRunning
+            if (chapterSectionBuilt) {
+                fetchChaptersButton.isEnabled = !taskRunning && !fetchingChapters
+            }
+            if (failed) {
+                toast("部分文件删除失败，请重试")
+            } else {
+                onSuccess()
+                toast(successMessage)
+            }
+        }
+    }.start()
+}
+
+/** 当前章节列表对应的作品目录，用于删除后刷新“已下载”状态。 */
+internal fun MainActivity.currentChapterWorkDir(): File? {
+    if (singleMode || chapterListUrl.isEmpty()) return null
+    if (collectionMode) {
+        if (collectionKey.isEmpty()) return null
+        return File(workDir, "collection/collection_$collectionKey")
+    }
+    val seriesId = Regex("/novel/series/(\\d+)")
+        .find(chapterListUrl)
+        ?.groupValues
+        ?.get(1)
+        ?: return null
+    return File(workDir, "series/$seriesId")
 }
 
 internal fun MainActivity.collectWorkDirs(): List<File> {
@@ -107,10 +166,10 @@ internal fun MainActivity.showWorkExportDialog() {
             dir.listFiles { f -> f.extension.equals("epub", true) }
                 ?.toList().orEmpty()
         }.sortedByDescending { it.lastModified() }
-        handler.post {
+        postUi {
             if (epubs.isEmpty()) {
                 Toast.makeText(this, "还没有可导出的 EPUB", Toast.LENGTH_SHORT).show()
-                return@post
+                return@postUi
             }
             val labels = epubs.map {
                 "${it.name}\n${formatBytes(it.length())}"
@@ -134,17 +193,17 @@ internal fun MainActivity.showWorkExportDialog() {
 }
 
 internal fun MainActivity.confirmDeleteAllWorks() {
-    if (taskRunning || fetchingChapters) {
+    if (taskRunning || fetchingChapters || deleting) {
         Toast.makeText(this, "任务进行中，稍后再删除", Toast.LENGTH_SHORT).show()
         return
     }
     Thread {
         val dirs = collectWorkDirs()
         val size = dirs.sumOf { dirSize(it) }
-        handler.post {
+        postUi {
             if (dirs.isEmpty()) {
                 Toast.makeText(this, "还没有已下载的作品", Toast.LENGTH_SHORT).show()
-                return@post
+                return@postUi
             }
             AlertDialog.Builder(this)
                 .setTitle("清空全部作品？")
@@ -154,20 +213,12 @@ internal fun MainActivity.confirmDeleteAllWorks() {
                     "Cookie 和账号不受影响；已经保存到手机其他位置的 EPUB 不受影响。"
                 )
                 .setPositiveButton("全部删除") { _, _ ->
-                    Thread {
-                        dirs.forEach { it.deleteRecursively() }
-                        handler.post {
-                            epubPath = null
-                            actionRow.visibility = View.GONE
-                            chapters.forEach { it.downloaded = false }
-                            chapterAdapter.notifyDataSetChanged()
-                            Toast.makeText(
-                                this,
-                                "已清空，释放约 ${formatBytes(size)}",
-                                Toast.LENGTH_SHORT
-                            ).show()
-                        }
-                    }.start()
+                    startDelete(dirs, "已清空，释放约 ${formatBytes(size)}") {
+                        epubPath = null
+                        actionRow.visibility = View.GONE
+                        chapters.forEach { it.downloaded = false }
+                        chapterAdapter.notifyDataSetChanged()
+                    }
                 }
                 .setNegativeButton("取消", null)
                 .show()
@@ -212,7 +263,7 @@ internal fun MainActivity.collectIntermediateDirs(): List<File> {
 }
 
 internal fun MainActivity.confirmCleanIntermediate() {
-    if (taskRunning || fetchingChapters) {
+    if (taskRunning || fetchingChapters || deleting) {
         Toast.makeText(this, "任务进行中，稍后再清理", Toast.LENGTH_SHORT).show()
         return
     }
@@ -223,10 +274,10 @@ internal fun MainActivity.confirmCleanIntermediate() {
             f.name.startsWith("run-") && f.name.endsWith(".log")
         }?.toList().orEmpty()
         val logSize = logs.sumOf { it.length() }
-        handler.post {
+        postUi {
             if (targets.isEmpty() && logs.isEmpty()) {
                 Toast.makeText(this, "没有可清理的中间文件", Toast.LENGTH_SHORT).show()
-                return@post
+                return@postUi
             }
             AlertDialog.Builder(this)
                 .setTitle("清理中间文件")
@@ -237,17 +288,10 @@ internal fun MainActivity.confirmCleanIntermediate() {
                     "下次成书会自动重新生成中间文件。"
                 )
                 .setPositiveButton("清理") { _, _ ->
-                    Thread {
-                        targets.forEach { it.deleteRecursively() }
-                        logs.forEach { it.delete() }
-                        handler.post {
-                            Toast.makeText(
-                                this,
-                                "已清理约 ${formatBytes(size + logSize)}",
-                                Toast.LENGTH_SHORT
-                            ).show()
-                                                }
-                    }.start()
+                    startDelete(
+                        targets + logs,
+                        "已清理约 ${formatBytes(size + logSize)}"
+                    )
                 }
                 .setNegativeButton("取消", null)
                 .show()
@@ -256,12 +300,41 @@ internal fun MainActivity.confirmCleanIntermediate() {
 }
 
 internal fun MainActivity.workTitle(dir: File): String {
-    val info = File(dir, "series_info.json")
-    if (info.exists()) {
+    // 系列：Python 写的是 series_<id>_info.txt（“系列名称: …”）。
+    if (dir.name.startsWith("series_")) {
+        val info = File(dir, "${dir.name}_info.txt")
+        if (info.exists()) {
+            try {
+                val title = info.readLines()
+                    .firstOrNull { it.trimStart().startsWith("系列名称") }
+                    ?.substringAfter(":")
+                    ?.trim()
+                if (!title.isNullOrEmpty() && title != "未知系列") return title
+            } catch (_: Exception) {
+            }
+        }
+    }
+    // 合集：Python 写的是 collection_info.json。
+    if (dir.name.startsWith("collection_")) {
+        val info = File(dir, "collection_info.json")
+        if (info.exists()) {
+            try {
+                val title = JSONObject(info.readText()).optString("title")
+                if (title.isNotBlank()) return title
+            } catch (_: Exception) {
+            }
+        }
+    }
+    // 单篇：书籍信息在 standardized/000 书籍信息.txt。
+    val bookInfo = File(dir, "standardized/000 书籍信息.txt")
+    if (bookInfo.exists()) {
         try {
-            val title = JSONObject(info.readText()).optString("title")
-            if (title.isNotBlank()) return title
-        } catch (e: Exception) {
+            val lines = bookInfo.readLines().filter { it.isNotBlank() }
+            if (lines.size >= 2) {
+                val title = lines[1].trim()
+                if (title.isNotEmpty() && title != "未填") return title
+            }
+        } catch (_: Exception) {
         }
     }
     val epub = dir.listFiles { f -> f.extension.equals("epub", true) }
@@ -271,17 +344,17 @@ internal fun MainActivity.workTitle(dir: File): String {
 }
 
 internal fun MainActivity.showWorkDeleteDialog() {
-    if (taskRunning || fetchingChapters) {
+    if (taskRunning || fetchingChapters || deleting) {
         Toast.makeText(this, "任务进行中，稍后再删除", Toast.LENGTH_SHORT).show()
         return
     }
     Thread {
         val sized = collectWorkDirs().map { it to dirSize(it) }
             .sortedByDescending { it.second }
-        handler.post {
+        postUi {
             if (sized.isEmpty()) {
                 Toast.makeText(this, "还没有已下载的作品", Toast.LENGTH_SHORT).show()
-                return@post
+                return@postUi
             }
             val labels = sized.map { (dir, size) ->
                 "${workTitle(dir)}\n${dir.name} · ${formatBytes(size)}"
@@ -298,16 +371,25 @@ internal fun MainActivity.showWorkDeleteDialog() {
                             "已经保存到手机其他位置的 EPUB 不受影响。"
                         )
                         .setPositiveButton("删除") { _, _ ->
-                            Thread {
-                                dir.deleteRecursively()
-                                handler.post {
-                                    Toast.makeText(
-                                        this,
-                                        "已删除，释放约 ${formatBytes(size)}",
-                                        Toast.LENGTH_SHORT
-                                    ).show()
-                                                                }
-                            }.start()
+                            val currentWorkDir = currentChapterWorkDir()
+                            val deletingOpenEpub = epubPath?.startsWith(
+                                dir.absolutePath + File.separator
+                            ) == true
+                            val deletingCurrentList =
+                                currentWorkDir?.absolutePath == dir.absolutePath
+                            startDelete(
+                                listOf(dir),
+                                "已删除，释放约 ${formatBytes(size)}"
+                            ) {
+                                if (deletingOpenEpub) {
+                                    epubPath = null
+                                    actionRow.visibility = View.GONE
+                                }
+                                if (deletingCurrentList) {
+                                    chapters.forEach { it.downloaded = false }
+                                    chapterAdapter.notifyDataSetChanged()
+                                }
+                            }
                         }
                         .setNegativeButton("取消", null)
                         .show()

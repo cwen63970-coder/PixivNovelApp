@@ -72,11 +72,13 @@ internal fun MainActivity.buildAccountBar() {
     infoGroup.addView(accountNameView)
     infoGroup.addView(accountSubView)
 
+    recheckCookieButton = actionText("重新检测") { recheckActiveCookie() }
     switchAccountButton = actionText("切换") { showAccountPicker() }
     addAccountButton = actionText("＋") { expandCookieEditor() }
 
     accountBar.addView(avatarView)
     accountBar.addView(infoGroup)
+    accountBar.addView(recheckCookieButton)
     accountBar.addView(switchAccountButton)
     accountBar.addView(addAccountButton)
 }
@@ -170,25 +172,35 @@ internal fun MainActivity.buildCookieEditor() {
     cookieEditorGroup.addView(cancelCookieButton)
 }
 
-internal fun MainActivity.checkCookie() {
-    if (taskRunning || checkingCookie || fetchingChapters) return
-    val cookie = cookieInput.text.toString()
-        .replace("\r", "")
-        .replace("\n", "")
-        .trim()
+internal fun MainActivity.checkCookie(recheck: Boolean = false) {
+    if (taskRunning || checkingCookie || fetchingChapters || deleting) return
+    val active = accounts.firstOrNull { it.userId == activeUserId } ?: accounts.firstOrNull()
+    val cookie = if (recheck) {
+        active?.cookie.orEmpty()
+    } else {
+        cookieInput.text.toString()
+            .replace("\r", "")
+            .replace("\n", "")
+            .trim()
+    }
     if (cookie.isEmpty()) {
-        toast("请先粘贴 Cookie")
+        toast(if (recheck) "没有可检测的已保存 Cookie" else "请先粘贴 Cookie")
         return
     }
 
     checkingCookie = true
     checkCookieButton.isEnabled = false
     checkCookieButton.text = "检测中…"
+    recheckCookieButton.isEnabled = false
+    if (recheck) {
+        toast("正在检测当前账号…")
+    } else {
+        cookieStatusView.visibility = View.VISIBLE
+        cookieStatusView.setTextColor(Color.parseColor("#6B7280"))
+        cookieStatusView.text = "正在检测 Cookie…"
+    }
     startButton.isEnabled = false
     startButton.alpha = 0.6f
-    cookieStatusView.visibility = View.VISIBLE
-    cookieStatusView.setTextColor(Color.parseColor("#6B7280"))
-    cookieStatusView.text = "正在检测 Cookie…"
 
     Thread {
         val outcome = try {
@@ -205,10 +217,11 @@ internal fun MainActivity.checkCookie() {
                 .put("error", t.message ?: t.toString())
                 .toString()
         }
-        handler.post {
+        postUi {
             checkingCookie = false
             checkCookieButton.isEnabled = true
             checkCookieButton.text = "检测并保存 Cookie"
+            recheckCookieButton.isEnabled = true
             val obj = try {
                 JSONObject(outcome)
             } catch (e: Exception) {
@@ -220,17 +233,38 @@ internal fun MainActivity.checkCookie() {
                 if (userId.isEmpty()) userId = name
                 if (userId.isEmpty()) userId = "account-" + System.currentTimeMillis()
                 val avatar = obj.optString("avatar")
-                upsertAccount(Account(userId, name, avatar, cookie))
+                upsertAccount(
+                    Account(
+                        userId,
+                        name,
+                        avatar,
+                        cookie,
+                        System.currentTimeMillis(),
+                        true
+                    )
+                )
                 collapseCookieEditor()
-                toast(if (name.isNotEmpty()) "Cookie 已保存：$name" else "Cookie 已保存")
+                if (recheck) {
+                    toast(if (name.isNotEmpty()) "Cookie 仍然有效：$name" else "Cookie 仍然有效")
+                } else {
+                    toast(if (name.isNotEmpty()) "Cookie 已保存：$name" else "Cookie 已保存")
+                }
             } else {
                 val error = obj?.optString("error").orEmpty().ifEmpty { "未知错误" }
-                cookieStatusView.visibility = View.VISIBLE
-                cookieStatusView.setTextColor(Color.parseColor("#DC2626"))
-                cookieStatusView.text = "Cookie 无效：$error"
-                startButton.isEnabled = accounts.isEmpty() && !taskRunning
-                startButton.alpha = if (startButton.isEnabled) 1f else 0.6f
-                toast("Cookie 无效")
+                if (recheck) {
+                    // 卡片上直接标出失效，用户不必打开编辑器才看得到。
+                    markActiveCookieInvalid()
+                    startButton.isEnabled = !taskRunning && !deleting
+                    startButton.alpha = if (startButton.isEnabled) 1f else 0.6f
+                    toast("当前账号 Cookie 已失效：$error")
+                } else {
+                    cookieStatusView.visibility = View.VISIBLE
+                    cookieStatusView.setTextColor(Color.parseColor("#DC2626"))
+                    cookieStatusView.text = "Cookie 无效：$error"
+                    startButton.isEnabled = accounts.isEmpty() && !taskRunning && !deleting
+                    startButton.alpha = if (startButton.isEnabled) 1f else 0.6f
+                    toast("Cookie 无效")
+                }
             }
         }
     }.start()
@@ -247,7 +281,7 @@ internal fun MainActivity.collapseCookieEditor() {
     } else {
         accountBar.visibility = View.GONE
     }
-    startButton.isEnabled = !taskRunning
+    startButton.isEnabled = !taskRunning && !deleting
     startButton.alpha = 1f
 }
 
@@ -258,9 +292,25 @@ internal fun MainActivity.expandCookieEditor() {
     cookieEditorGroup.visibility = View.VISIBLE
     accountBar.visibility = if (accounts.isNotEmpty()) View.VISIBLE else View.GONE
     cancelCookieButton.visibility = if (accounts.isNotEmpty()) View.VISIBLE else View.GONE
+    // 正在编辑新 Cookie 时不需要“重新检测”旧账号。
+    recheckCookieButton.visibility = View.GONE
     startButton.isEnabled = false
     startButton.alpha = 0.6f
     cookieInput.requestFocus()
+}
+
+internal fun MainActivity.recheckActiveCookie() {
+    if (checkingCookie || taskRunning || fetchingChapters || deleting) return
+    val active = accounts.firstOrNull { it.userId == activeUserId } ?: accounts.firstOrNull()
+    if (active == null) {
+        toast("没有已保存的 Cookie")
+        return
+    }
+    // 用已保存的 Cookie 直接复检，不用重新打开编辑器粘贴。
+    if (cookieInput.text.toString() != active.cookie) {
+        cookieInput.setText(active.cookie)
+    }
+    checkCookie(recheck = true)
 }
 
 internal fun MainActivity.restoreActiveCookie() {
@@ -268,6 +318,38 @@ internal fun MainActivity.restoreActiveCookie() {
     if (active != null) {
         cookieInput.setText(active.cookie)
     }
+}
+
+internal fun MainActivity.formatCookieCheckTime(value: Long): String {
+    if (value <= 0L) return "尚未检测"
+    return java.text.SimpleDateFormat(
+        "MM-dd HH:mm",
+        java.util.Locale.getDefault()
+    ).format(java.util.Date(value))
+}
+
+internal fun MainActivity.markActiveCookieInvalid() {
+    val index = accounts.indexOfFirst { it.userId == activeUserId }
+    if (index >= 0) {
+        accounts[index] = accounts[index].copy(
+            lastCheckedAt = System.currentTimeMillis(),
+            lastCheckOk = false
+        )
+        saveAccounts()
+    }
+    updateAccountBar()
+}
+
+internal fun MainActivity.markActiveCookieValid() {
+    val index = accounts.indexOfFirst { it.userId == activeUserId }
+    if (index >= 0) {
+        accounts[index] = accounts[index].copy(
+            lastCheckedAt = System.currentTimeMillis(),
+            lastCheckOk = true
+        )
+        saveAccounts()
+    }
+    updateAccountBar()
 }
 
 internal fun MainActivity.updateAccountBar() {
@@ -279,12 +361,26 @@ internal fun MainActivity.updateAccountBar() {
     activeUserId = active.userId
     accountBar.visibility = View.VISIBLE
     accountNameView.text = active.name.ifEmpty { "用户 " + active.userId }
-    accountSubView.text = if (accounts.size > 1) {
-        "已保存 Cookie · 共 ${accounts.size} 个账号"
-    } else {
-        "已保存 Cookie"
+    val checkedAt = formatCookieCheckTime(active.lastCheckedAt)
+    val accountCount = if (accounts.size > 1) " · 共 ${accounts.size} 个账号" else ""
+    when {
+        active.lastCheckedAt <= 0L -> {
+            accountSubView.setTextColor(Color.parseColor("#6B7280"))
+            accountSubView.text = "已保存 Cookie$accountCount\n尚未检测"
+        }
+        !active.lastCheckOk -> {
+            accountSubView.setTextColor(Color.parseColor("#DC2626"))
+            accountSubView.text =
+                "Cookie 已失效，请点「重新检测」或重新粘贴\n上次检测：$checkedAt"
+        }
+        else -> {
+            accountSubView.setTextColor(Color.parseColor("#059669"))
+            accountSubView.text = "Cookie 有效$accountCount\n上次检测：$checkedAt"
+        }
     }
     loadAvatar(active.avatar)
+    recheckCookieButton.visibility = View.VISIBLE
+    recheckCookieButton.isEnabled = !checkingCookie && !taskRunning && !deleting
     switchAccountButton.visibility = if (accounts.size > 1) View.VISIBLE else View.GONE
 }
 
@@ -337,12 +433,21 @@ internal fun MainActivity.loadAccounts() {
             val array = JSONArray(raw)
             for (i in 0 until array.length()) {
                 val obj = array.getJSONObject(i)
+                val checkedAt = obj.optLong("lastCheckedAt", 0L)
+                // 旧数据没有 lastCheckOk：有过检测时间就按上次成功处理。
+                val checkOk = if (obj.has("lastCheckOk")) {
+                    obj.optBoolean("lastCheckOk")
+                } else {
+                    checkedAt > 0L
+                }
                 accounts.add(
                     Account(
                         obj.optString("userId"),
                         obj.optString("name"),
                         obj.optString("avatar"),
-                        obj.optString("cookie")
+                        obj.optString("cookie"),
+                        checkedAt,
+                        checkOk
                     )
                 )
             }
@@ -360,6 +465,8 @@ internal fun MainActivity.saveAccounts() {
             put("name", account.name)
             put("avatar", account.avatar)
             put("cookie", account.cookie)
+            put("lastCheckedAt", account.lastCheckedAt)
+            put("lastCheckOk", account.lastCheckOk)
         })
     }
     prefs.edit()

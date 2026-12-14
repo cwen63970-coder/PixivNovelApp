@@ -42,7 +42,7 @@ import java.io.RandomAccessFile
 
 
 internal fun MainActivity.startDownload() {
-    if (taskRunning || checkingCookie || fetchingChapters) return
+    if (taskRunning || checkingCookie || fetchingChapters || deleting) return
 
     val url = urlInput.text.toString().trim()
     if (url.isEmpty()) {
@@ -55,13 +55,21 @@ internal fun MainActivity.startDownload() {
         )
         return
     }
-    if (!singleMode && chapters.isNotEmpty() && chapterListUrl == url &&
-        chapters.none { it.checked }
-    ) {
+    // 列表与当前地址不一致时不能退化成“整本下载”：用户看到的勾选会失效。
+    if (!singleMode && chapters.isNotEmpty() && chapterListUrl != url) {
+        toast("章节列表与当前地址不一致，请重新获取章节列表")
+        return
+    }
+    if (!singleMode && chapters.isNotEmpty() && chapters.none { it.checked }) {
         toast("请至少勾选一章，或重新获取章节列表")
         return
     }
     val selectionJson = selectionJsonForDownload(url)
+    // 记录开始下载时的勾选快照：完成时只标记这批章节，
+    // 下载期间再改勾选不会污染“已下载”状态。
+    val selectionSnapshot = chapters
+        .filter { it.checked }
+        .associate { it.position to it.id }
     if (collectionMode && selectionJson.isEmpty()) {
         toast("请先点「查找同系列篇目」并勾选要下载的篇目")
         return
@@ -88,10 +96,7 @@ internal fun MainActivity.startDownload() {
     lastLogText = ""
     logView.text = ""
     actionRow.visibility = View.GONE
-    startButton.isEnabled = false
-    startButton.alpha = 0.6f
-    checkCookieButton.isEnabled = false
-    fetchChaptersButton.isEnabled = false
+    setDownloadBusy(true)
     statusView.setTextColor(Color.parseColor("#6B7280"))
     statusView.text = "下载中，请保持应用在前台…"
     window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -135,19 +140,37 @@ internal fun MainActivity.startDownload() {
                 .put("error", t.message ?: t.toString())
                 .toString()
         }
-        handler.post { finishTask(outcome) }
+        postUi { finishTask(outcome, selectionSnapshot) }
     }.start()
 }
 
-internal fun MainActivity.finishTask(outcome: String) {
+internal fun MainActivity.setDownloadBusy(busy: Boolean) {
+    urlInput.isEnabled = !busy
+    cookieInput.isEnabled = !busy
+    seriesModeRadio.isEnabled = !busy
+    singleModeRadio.isEnabled = !busy
+    collectionModeRadio.isEnabled = !busy
+    startButton.isEnabled = !busy
+    startButton.alpha = if (busy) 0.6f else 1f
+    checkCookieButton.isEnabled = !busy && !checkingCookie
+    if (chapterSectionBuilt) {
+        fetchChaptersButton.isEnabled = !busy && !fetchingChapters
+        chapterListView.isEnabled = !busy
+        for (index in 0 until chapterActionRow.childCount) {
+            chapterActionRow.getChildAt(index).isEnabled = !busy
+        }
+    }
+}
+
+internal fun MainActivity.finishTask(
+    outcome: String,
+    selectionSnapshot: Map<Int, String>
+) {
     taskRunning = false
     handler.removeCallbacks(pollRunnable)
     refreshLog()
     window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-    startButton.isEnabled = true
-    startButton.alpha = 1f
-    checkCookieButton.isEnabled = true
-    fetchChaptersButton.isEnabled = true
+    setDownloadBusy(false)
 
     val obj = try {
         JSONObject(outcome)
@@ -158,14 +181,45 @@ internal fun MainActivity.finishTask(outcome: String) {
     if (obj != null && obj.optBoolean("ok")) {
         epubPath = obj.optString("epub")
         val title = obj.optString("title")
-        statusView.setTextColor(Color.parseColor("#059669"))
-        statusView.text = "完成：$title"
-        actionRow.visibility = View.VISIBLE
-        chapters.forEach { if (it.checked) it.downloaded = true }
+        if (accounts.isNotEmpty()) markActiveCookieValid()
+        val downloadedArray = obj.optJSONArray("downloaded")
+        val downloadedPositions = downloadedArray?.let { array ->
+            (0 until array.length()).map { array.optInt(it) }.toSet()
+        }
+        if (downloadedPositions != null) {
+            // 只标记 Python 确认已落盘的章节；部分章节 429/超时时不再全部
+            // 显示“已下载”，用户可以用“只选未下载”补下。
+            chapters.forEach { item ->
+                item.downloaded = downloadedPositions.contains(item.position) &&
+                    selectionSnapshot[item.position] == item.id
+            }
+        } else {
+            chapters.forEach { item ->
+                if (selectionSnapshot[item.position] == item.id) {
+                    item.downloaded = true
+                }
+            }
+        }
         chapterAdapter.notifyDataSetChanged()
-        toast("EPUB 已生成")
+
+        val missing = if (downloadedPositions == null) {
+            0
+        } else {
+            selectionSnapshot.keys.count { !downloadedPositions.contains(it) }
+        }
+        statusView.setTextColor(Color.parseColor("#059669"))
+        statusView.text = if (missing > 0) {
+            "完成：$title（$missing 章未成功，可只选未下载补下）"
+        } else {
+            "完成：$title"
+        }
+        actionRow.visibility = View.VISIBLE
+        toast(if (missing > 0) "EPUB 已生成，但有 $missing 章未成功" else "EPUB 已生成")
     } else {
         val error = obj?.optString("error").orEmpty().ifEmpty { "未知错误" }
+        if (obj?.optBoolean("authError") == true && accounts.isNotEmpty()) {
+            markActiveCookieInvalid()
+        }
         statusView.setTextColor(Color.parseColor("#DC2626"))
         statusView.text = "失败：$error"
         toast("任务失败，请查看运行日志")

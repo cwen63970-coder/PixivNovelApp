@@ -9,6 +9,7 @@ import shutil
 from pixiv_novel_toolkit.chapters.markers import chapter_number_to_chinese
 from pixiv_novel_toolkit.chapters.overlay import collect_text_overlay
 from pixiv_novel_toolkit.chapters.splitting import build_chapter_filename
+from pixiv_novel_toolkit.downloads.parsing import clean_filename
 from .book_info_generator import BookInfoGenerator
 
 
@@ -175,11 +176,12 @@ class BatchTxtFileFormatter:
             # 文件名中的标题可能因超长被截断（以 … 结尾）；若 metadata
             # 里有以该截断标题开头的完整标题，恢复完整标题用于正文首行。
             full_title = metadata_titles.get(int(prefix), "")
-            if full_title and (
-                raw_title.endswith("…")
-                and full_title.startswith(raw_title[:-1].rstrip())
-            ):
-                raw_title = full_title
+            if full_title and raw_title.endswith("…"):
+                # 落盘时 clean_filename 会把 : / \ ? * " < > | 换成下划线，
+                # 比较前要做同样的清理，否则含这些字符的长标题永远恢复失败。
+                normalized_full = clean_filename(full_title)
+                if normalized_full.startswith(raw_title[:-1].rstrip()):
+                    raw_title = full_title
 
             clean_title = re.sub(
                 r"^第[一二三四五六七八九十百千万零\d]+章\s*", "", raw_title
@@ -196,8 +198,11 @@ class BatchTxtFileFormatter:
                 main_chapter_count += 1
                 stats_main += 1
             # 文件名按字节截断（完整标题保留在正文首行），避免
-            # 超长中文标题触发 File name too long。
-            new_filename = build_chapter_filename(prefix, display_title)
+            # 超长中文标题触发 File name too long；从 metadata 恢复的
+            # 完整标题可能含 : / 等非法字符，落盘前要再清理一次。
+            new_filename = build_chapter_filename(
+                prefix, clean_filename(display_title)
+            )
             output_path = os.path.join(self.output_folder, new_filename)
             with open(input_path, "r", encoding="utf-8") as input_file:
                 new_lines = interleave_blank_lines(input_file.readlines())

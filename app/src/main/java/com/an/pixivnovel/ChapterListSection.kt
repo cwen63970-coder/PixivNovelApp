@@ -202,12 +202,15 @@ internal fun MainActivity.buildChapterSection(): LinearLayout {
 }
 
 internal fun MainActivity.fetchChapters() {
-    if (singleMode || taskRunning || checkingCookie || fetchingChapters) return
-    val url = urlInput.text.toString().trim()
-    if (url.isEmpty()) {
+    if (singleMode || taskRunning || checkingCookie || fetchingChapters || deleting) return
+    val requestUrl = urlInput.text.toString().trim()
+    if (requestUrl.isEmpty()) {
         toast(if (collectionMode) "请输入任意一章的单篇网址或 ID" else "请输入 Pixiv 系列网址或 ID")
         return
     }
+    // 请求期间用户可能改地址或切模式；记下发起时的快照，返回时不一致就丢弃，
+    // 避免旧结果覆盖新列表或让勾选被静默忽略。
+    val requestCollection = collectionMode
     val cookie = cookieInput.text.toString()
         .replace("\r", "")
         .replace("\n", "")
@@ -215,18 +218,18 @@ internal fun MainActivity.fetchChapters() {
 
     fetchingChapters = true
     fetchChaptersButton.isEnabled = false
-    fetchChaptersButton.text = if (collectionMode) "正在查找同系列…" else "正在获取章节列表…"
+    fetchChaptersButton.text = if (requestCollection) "正在查找同系列…" else "正在获取章节列表…"
     startButton.isEnabled = false
     startButton.alpha = 0.6f
     statusView.setTextColor(Color.parseColor("#6B7280"))
-    statusView.text = if (collectionMode) "正在查找同系列篇目…" else "正在获取章节列表…"
+    statusView.text = if (requestCollection) "正在查找同系列篇目…" else "正在获取章节列表…"
 
     Thread {
         val outcome = try {
             val bridge = Python.getInstance().getModule("app_bridge")
             bridge.callAttr(
-                if (collectionMode) "fetch_collection_chapters" else "fetch_series_chapters",
-                url,
+                if (requestCollection) "fetch_collection_chapters" else "fetch_series_chapters",
+                requestUrl,
                 workDir.absolutePath,
                 cookie,
                 File(workDir, "chapter-list.log").absolutePath
@@ -237,37 +240,51 @@ internal fun MainActivity.fetchChapters() {
                 .put("error", t.message ?: t.toString())
                 .toString()
         }
-        handler.post {
+        postUi {
             fetchingChapters = false
-            fetchChaptersButton.isEnabled = true
-            fetchChaptersButton.text = if (collectionMode) {
+            fetchChaptersButton.isEnabled = !taskRunning && !deleting
+            fetchChaptersButton.text = if (requestCollection) {
                 "查找同系列篇目（可勾选下载）"
             } else {
                 "获取章节列表（可选，可勾选下载）"
             }
-            startButton.isEnabled = !taskRunning
+            startButton.isEnabled = !taskRunning && !deleting
             startButton.alpha = if (startButton.isEnabled) 1f else 0.6f
+
+            val currentUrl = urlInput.text.toString().trim()
+            if (currentUrl != requestUrl || collectionMode != requestCollection) {
+                statusView.setTextColor(Color.parseColor("#6B7280"))
+                statusView.text = "地址或模式已变化，已忽略旧的章节列表"
+                toast("地址或模式已变化，请重新获取章节列表")
+                return@postUi
+            }
+
             val obj = try {
                 JSONObject(outcome)
             } catch (e: Exception) {
                 null
             }
             if (obj != null && obj.optBoolean("ok")) {
+                // 刷新列表时按小说 ID 保留用户之前的勾选；新增章节默认勾选。
+                val previousChecked = chapters.associate { it.id to it.checked }
                 chapters.clear()
                 val array = obj.optJSONArray("chapters") ?: JSONArray()
                 for (i in 0 until array.length()) {
                     val item = array.getJSONObject(i)
+                    val id = item.optString("id")
                     chapters.add(
                         ChapterItem(
                             position = item.optInt("position"),
-                            id = item.optString("id"),
+                            id = id,
                             title = item.optString("title"),
                             wordCount = item.optLong("wordCount"),
-                            downloaded = item.optBoolean("downloaded")
+                            downloaded = item.optBoolean("downloaded"),
+                            checked = previousChecked[id] ?: true
                         )
                     )
                 }
-                chapterListUrl = url
+                if (accounts.isNotEmpty()) markActiveCookieValid()
+                chapterListUrl = requestUrl
                 chapterSeriesTitle = obj.optString("title")
                 collectionKey = obj.optString("collectionKey")
                 chapterSeriesAuthor = obj.optString("author")
@@ -280,8 +297,17 @@ internal fun MainActivity.fetchChapters() {
                 updateChapterSectionVisibility()
                 statusView.setTextColor(Color.parseColor("#059669"))
                 statusView.text = "已获取 ${chapters.size} 章，勾选后点开始下载"
+
+                val warnings = obj.optJSONArray("warnings")
+                if (warnings != null && warnings.length() > 0) {
+                    val message = warnings.optString(0)
+                    if (message.isNotEmpty()) toast(message)
+                }
             } else {
                 val error = obj?.optString("error").orEmpty().ifEmpty { "未知错误" }
+                if (obj?.optBoolean("authError") == true && accounts.isNotEmpty()) {
+                    markActiveCookieInvalid()
+                }
                 statusView.setTextColor(Color.parseColor("#DC2626"))
                 statusView.text = "获取章节列表失败：$error"
                 toast("获取章节列表失败")
