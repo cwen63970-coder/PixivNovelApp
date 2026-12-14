@@ -93,7 +93,6 @@ class MainActivity : Activity() {
     internal lateinit var switchAccountButton: TextView
     internal lateinit var recheckCookieButton: TextView
     internal lateinit var addAccountButton: TextView
-    internal var activeCookieInvalid = false
     internal lateinit var cookieEditorGroup: LinearLayout
     internal lateinit var cookieStatusView: TextView
     internal lateinit var cancelCookieButton: TextView

@@ -233,14 +233,14 @@ internal fun MainActivity.checkCookie(recheck: Boolean = false) {
                 if (userId.isEmpty()) userId = name
                 if (userId.isEmpty()) userId = "account-" + System.currentTimeMillis()
                 val avatar = obj.optString("avatar")
-                activeCookieInvalid = false
                 upsertAccount(
                     Account(
                         userId,
                         name,
                         avatar,
                         cookie,
-                        System.currentTimeMillis()
+                        System.currentTimeMillis(),
+                        true
                     )
                 )
                 collapseCookieEditor()
@@ -329,11 +329,11 @@ internal fun MainActivity.formatCookieCheckTime(value: Long): String {
 }
 
 internal fun MainActivity.markActiveCookieInvalid() {
-    activeCookieInvalid = true
     val index = accounts.indexOfFirst { it.userId == activeUserId }
     if (index >= 0) {
         accounts[index] = accounts[index].copy(
-            lastCheckedAt = System.currentTimeMillis()
+            lastCheckedAt = System.currentTimeMillis(),
+            lastCheckOk = false
         )
         saveAccounts()
     }
@@ -341,11 +341,11 @@ internal fun MainActivity.markActiveCookieInvalid() {
 }
 
 internal fun MainActivity.markActiveCookieValid() {
-    activeCookieInvalid = false
     val index = accounts.indexOfFirst { it.userId == activeUserId }
     if (index >= 0) {
         accounts[index] = accounts[index].copy(
-            lastCheckedAt = System.currentTimeMillis()
+            lastCheckedAt = System.currentTimeMillis(),
+            lastCheckOk = true
         )
         saveAccounts()
     }
@@ -362,18 +362,21 @@ internal fun MainActivity.updateAccountBar() {
     accountBar.visibility = View.VISIBLE
     accountNameView.text = active.name.ifEmpty { "用户 " + active.userId }
     val checkedAt = formatCookieCheckTime(active.lastCheckedAt)
-    if (activeCookieInvalid) {
-        accountSubView.setTextColor(Color.parseColor("#DC2626"))
-        accountSubView.text =
-            "Cookie 已失效，请点「重新检测」或重新粘贴\n上次检测：$checkedAt"
-    } else {
-        accountSubView.setTextColor(Color.parseColor("#059669"))
-        val base = if (accounts.size > 1) {
-            "已保存 Cookie · 共 ${accounts.size} 个账号"
-        } else {
-            "已保存 Cookie"
+    val accountCount = if (accounts.size > 1) " · 共 ${accounts.size} 个账号" else ""
+    when {
+        active.lastCheckedAt <= 0L -> {
+            accountSubView.setTextColor(Color.parseColor("#6B7280"))
+            accountSubView.text = "已保存 Cookie$accountCount\n尚未检测"
         }
-        accountSubView.text = "$base\n上次检测：$checkedAt"
+        !active.lastCheckOk -> {
+            accountSubView.setTextColor(Color.parseColor("#DC2626"))
+            accountSubView.text =
+                "Cookie 已失效，请点「重新检测」或重新粘贴\n上次检测：$checkedAt"
+        }
+        else -> {
+            accountSubView.setTextColor(Color.parseColor("#059669"))
+            accountSubView.text = "Cookie 有效$accountCount\n上次检测：$checkedAt"
+        }
     }
     loadAvatar(active.avatar)
     recheckCookieButton.visibility = View.VISIBLE
@@ -396,7 +399,6 @@ internal fun MainActivity.showAccountPicker() {
 
 internal fun MainActivity.switchAccount(account: Account) {
     activeUserId = account.userId
-    activeCookieInvalid = false
     saveAccounts()
     cookieInput.setText(account.cookie)
     collapseCookieEditor()
@@ -431,13 +433,21 @@ internal fun MainActivity.loadAccounts() {
             val array = JSONArray(raw)
             for (i in 0 until array.length()) {
                 val obj = array.getJSONObject(i)
+                val checkedAt = obj.optLong("lastCheckedAt", 0L)
+                // 旧数据没有 lastCheckOk：有过检测时间就按上次成功处理。
+                val checkOk = if (obj.has("lastCheckOk")) {
+                    obj.optBoolean("lastCheckOk")
+                } else {
+                    checkedAt > 0L
+                }
                 accounts.add(
                     Account(
                         obj.optString("userId"),
                         obj.optString("name"),
                         obj.optString("avatar"),
                         obj.optString("cookie"),
-                        obj.optLong("lastCheckedAt", 0L)
+                        checkedAt,
+                        checkOk
                     )
                 )
             }
@@ -456,6 +466,7 @@ internal fun MainActivity.saveAccounts() {
             put("avatar", account.avatar)
             put("cookie", account.cookie)
             put("lastCheckedAt", account.lastCheckedAt)
+            put("lastCheckOk", account.lastCheckOk)
         })
     }
     prefs.edit()
