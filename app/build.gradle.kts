@@ -12,8 +12,8 @@ android {
         applicationId = "com.an.pixivnovel"
         minSdk = 24
         targetSdk = 34
-        versionCode = 12
-        versionName = "0.3.4"
+        versionCode = 13
+        versionName = "0.3.5"
 
         ndk {
             abiFilters += listOf("arm64-v8a")

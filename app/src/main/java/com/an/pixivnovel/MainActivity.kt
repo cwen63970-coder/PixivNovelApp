@@ -102,6 +102,7 @@ class MainActivity : Activity() {
     internal val pollRunnable = Runnable { refreshLog() }
     internal var taskRunning = false
     internal var checkingCookie = false
+    internal var deleting = false
     internal var epubPath: String? = null
     internal var pendingExportPath: String? = null
     internal var lastLogText = ""
@@ -121,6 +122,11 @@ class MainActivity : Activity() {
 
         buildUi()
 
+        // 0.1.1 之前保存的是布尔值 single_mode；升级后做一次迁移，
+        // 避免老用户的“单篇”偏好被重置为系列模式。
+        if (!prefs.contains("mode") && prefs.getBoolean("single_mode", false)) {
+            prefs.edit().putString("mode", "single").apply()
+        }
         when (prefs.getString("mode", "series")) {
             "single" -> singleModeRadio.isChecked = true
             "collection" -> collectionModeRadio.isChecked = true
@@ -144,14 +150,18 @@ class MainActivity : Activity() {
                 cookieStatusView.visibility = View.VISIBLE
                 cookieStatusView.setTextColor(Color.parseColor("#6B7280"))
                 cookieStatusView.text = "正在验证已保存的 Cookie…"
-                handler.postDelayed({ checkCookie() }, 800)
+                handler.postDelayed({
+                    if (!isFinishing && !isDestroyed) checkCookie()
+                }, 800)
             }
         }
 
         handleIntent(intent)
 
         if (intent?.getBooleanExtra("force_check", false) == true) {
-            handler.postDelayed({ checkCookie() }, 800)
+            handler.postDelayed({
+                if (!isFinishing && !isDestroyed) checkCookie()
+            }, 800)
         }
     }
 
@@ -166,24 +176,30 @@ class MainActivity : Activity() {
         val data = intent.dataString?.trim().orEmpty()
         if (data.isEmpty()) return
         val target = extractPixivUrl(data) ?: data
-        applyTarget(target)
-        statusView.text = if (singleMode) "已从链接填入单篇地址" else "已从链接填入系列地址"
+        // 深链是明确的导航意图：即使上次停在合集模式，也按链接切回对应模式。
+        applyTarget(target, forceModeFromLink = true)
+        statusView.text = when {
+            singleMode -> "已从链接填入单篇地址"
+            collectionMode -> "已从链接填入合集种子地址"
+            else -> "已从链接填入系列地址"
+        }
     }
 
-    private fun applyTarget(target: String) {
+    private fun applyTarget(target: String, forceModeFromLink: Boolean = false) {
         if (target != chapterListUrl) clearChapterSelection()
         normalizingUrl = true
         urlInput.setText(target)
         urlInput.setSelection(target.length)
         normalizingUrl = false
-        applyModeFromTarget(target)
+        applyModeFromTarget(target, forceModeFromLink)
     }
 
-    private fun applyModeFromTarget(target: String) {
+    private fun applyModeFromTarget(target: String, forceSingle: Boolean = false) {
         if (target.contains("/novel/series/")) {
             seriesModeRadio.isChecked = true
-        } else if (!collectionMode && (target.contains("/novel/show.php") ||
-            Regex("/novel/\\d+").containsMatchIn(target))
+        } else if ((forceSingle || !collectionMode) &&
+            (target.contains("/novel/show.php") ||
+                Regex("/novel/\\d+").containsMatchIn(target))
         ) {
             singleModeRadio.isChecked = true
         }
@@ -349,6 +365,7 @@ class MainActivity : Activity() {
             normalizingUrl = true
             urlInput.setText("")
             normalizingUrl = false
+            clearChapterSelection()
             prefs.edit().remove("last_url").apply()
         })
         root.addView(urlRow, LinearLayout.LayoutParams(
@@ -452,12 +469,36 @@ class MainActivity : Activity() {
 
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
-        if (requestCode != REQUEST_SAVE_EPUB || resultCode != RESULT_OK) return
-        val uri = data?.data ?: return
-        val path = pendingExportPath ?: epubPath ?: return
+        if (requestCode != REQUEST_SAVE_EPUB) return
+        val uri = data?.data
+        // Activity 可能在文件选择器打开期间被系统回收；路径同时写入 prefs，
+        // 重建后仍能完成导出，而不是静默留下 0 字节文件。
+        val path = pendingExportPath ?: prefs.getString("pending_export", null)
+        pendingExportPath = null
+        prefs.edit().remove("pending_export").apply()
+        if (resultCode != RESULT_OK || uri == null) return
+        if (path.isNullOrEmpty()) {
+            toast("保存失败：找不到要导出的文件")
+            return
+        }
+        val file = File(path)
+        if (!file.exists()) {
+            toast("保存失败：EPUB 文件不存在")
+            return
+        }
         try {
-            contentResolver.openOutputStream(uri)?.use { output ->
-                File(path).inputStream().use { input -> input.copyTo(output) }
+            var copied = 0L
+            val output = contentResolver.openOutputStream(uri)
+            if (output == null) {
+                toast("保存失败：无法写入所选位置")
+                return
+            }
+            output.use { out ->
+                file.inputStream().use { input -> copied = input.copyTo(out) }
+            }
+            if (copied <= 0L) {
+                toast("保存失败：写入内容为空")
+                return
             }
             toast("已保存到所选位置")
         } catch (e: Exception) {

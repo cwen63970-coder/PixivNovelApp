@@ -171,7 +171,7 @@ internal fun MainActivity.buildCookieEditor() {
 }
 
 internal fun MainActivity.checkCookie() {
-    if (taskRunning || checkingCookie || fetchingChapters) return
+    if (taskRunning || checkingCookie || fetchingChapters || deleting) return
     val cookie = cookieInput.text.toString()
         .replace("\r", "")
         .replace("\n", "")
@@ -205,7 +205,7 @@ internal fun MainActivity.checkCookie() {
                 .put("error", t.message ?: t.toString())
                 .toString()
         }
-        handler.post {
+        postUi {
             checkingCookie = false
             checkCookieButton.isEnabled = true
             checkCookieButton.text = "检测并保存 Cookie"
@@ -228,7 +228,7 @@ internal fun MainActivity.checkCookie() {
                 cookieStatusView.visibility = View.VISIBLE
                 cookieStatusView.setTextColor(Color.parseColor("#DC2626"))
                 cookieStatusView.text = "Cookie 无效：$error"
-                startButton.isEnabled = accounts.isEmpty() && !taskRunning
+                startButton.isEnabled = accounts.isEmpty() && !taskRunning && !deleting
                 startButton.alpha = if (startButton.isEnabled) 1f else 0.6f
                 toast("Cookie 无效")
             }
@@ -247,7 +247,7 @@ internal fun MainActivity.collapseCookieEditor() {
     } else {
         accountBar.visibility = View.GONE
     }
-    startButton.isEnabled = !taskRunning
+    startButton.isEnabled = !taskRunning && !deleting
     startButton.alpha = 1f
 }
 

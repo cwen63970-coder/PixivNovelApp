@@ -52,6 +52,7 @@ internal fun MainActivity.exportFile(file: File) {
         return
     }
     pendingExportPath = file.absolutePath
+    prefs.edit().putString("pending_export", file.absolutePath).apply()
     val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
         addCategory(Intent.CATEGORY_OPENABLE)
         type = "application/epub+zip"
