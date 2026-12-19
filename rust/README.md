@@ -12,7 +12,7 @@ rust/
     └── src/
         ├── chapters/{markers,splitting,overlay,volumes}.rs
         ├── downloads/parsing.rs
-        ├── epub/{templates,planning,rendering,navigation,styles,illustrations}.rs
+        ├── epub/{builder,templates,planning,rendering,navigation,styles,illustrations}.rs
         └── postprocess/{book_info,book_info_generator,formatting,merging}.rs
 ```
 
@@ -27,6 +27,7 @@ cargo test
 
 第一批（本仓库首次提交）：**纯逻辑、无 IO 的模块**，并带与 Python 原实现对齐的单测。
 第二批：**文本标准化 → 合并流水线**（含文件系统 IO）。
+第三批：**EPUB 纯渲染 + EpubBuilder 编排**（zip 打包；`image_quality` 未移植）。
 
 | Python（原实现） | Rust（pixiv-core） | 状态 |
 |---|---|---:|
@@ -40,10 +41,10 @@ cargo test
 | `postprocess/formatting.py` | `postprocess/formatting.rs` | ✅ 已移植 + 测试 |
 | `postprocess/merging.py` | `postprocess/merging.rs` | ✅ 已移植 + 测试 |
 | `epub/{templates,planning,rendering,navigation,styles,illustrations}.py` | `epub/{templates,planning,rendering,navigation,styles,illustrations}.rs` | ✅ 已移植 + 测试 |
+| `epub/builder.py`（除 Pillow 压缩） | `epub/builder.rs` | ✅ 已移植 + 测试 |
 
 待移植（按优先级）：
 
-- `epub/builder.py`（最后一块 EPUB 编排）
 - `downloads/{scraper,series,indexes,batch,http,config,paths,novel,...}.py`
 - `quick.py` → 一键成书编排
 - `app_bridge.py` → 6 个 JNI/UniFFI 入口（run_quick / run_single / run_collection /

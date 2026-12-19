@@ -5,6 +5,7 @@ use crate::epub::html_escape;
 use crate::epub::planning::SpineItem;
 use crate::epub::templates::{NAV_TEMPLATE, NCX_TEMPLATE};
 use crate::postprocess::book_info::BookInfo;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 pub fn image_mimetype(path: &str) -> &'static str {
     let lower = path.to_lowercase();
@@ -62,7 +63,7 @@ pub fn render_content_opf(
     }
     let modified = modified
         .map(str::to_string)
-        .unwrap_or_else(|| "1970-01-01T00:00:00Z".to_string());
+        .unwrap_or_else(current_utc_timestamp);
     let mut metadata = vec![
         format!("<dc:title>{}</dc:title>", html_escape(title)),
         format!("<dc:creator>{}</dc:creator>", html_escape(author)),
@@ -190,4 +191,29 @@ pub fn render_nav_xhtml(spine_items: &[SpineItem]) -> String {
         }
     }
     NAV_TEMPLATE.replace("{items}", &navigation_items.join("\n"))
+}
+
+fn current_utc_timestamp() -> String {
+    let secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0) as i64;
+    let days = secs.div_euclid(86_400);
+    let rem = secs.rem_euclid(86_400);
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = if m <= 2 { y + 1 } else { y };
+    format!(
+        "{year:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}Z",
+        rem / 3600,
+        (rem % 3600) / 60,
+        rem % 60
+    )
 }

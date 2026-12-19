@@ -47,7 +47,7 @@ impl BookInfoGenerator {
         }
     }
 
-    fn find_pixiv_info(&self) -> Option<PixivInfo> {
+    pub fn find_pixiv_info(&self) -> Option<PixivInfo> {
         let mut candidates: Vec<PathBuf> = vec![self.source_dir.clone()];
         if let Some(parent) = self.source_dir.parent() {
             if !parent.as_os_str().is_empty() {

@@ -1,5 +1,6 @@
 //! EPUB 生成的纯逻辑（对拍 `pixiv_novel_toolkit/epub/`）。
 
+pub mod builder;
 pub mod illustrations;
 pub mod navigation;
 pub mod planning;
