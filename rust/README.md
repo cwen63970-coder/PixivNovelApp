@@ -10,9 +10,9 @@ rust/
 ├── Cargo.toml                 workspace
 └── pixiv-core/
     └── src/
-        ├── chapters/{markers,splitting}.rs
+        ├── chapters/{markers,splitting,overlay,volumes}.rs
         ├── downloads/parsing.rs
-        └── postprocess/book_info.rs
+        └── postprocess/{book_info,book_info_generator,formatting,merging}.rs
 ```
 
 ## 运行
@@ -25,6 +25,7 @@ cargo test
 ## 移植进度
 
 第一批（本仓库首次提交）：**纯逻辑、无 IO 的模块**，并带与 Python 原实现对齐的单测。
+第二批：**文本标准化 → 合并流水线**（含文件系统 IO）。
 
 | Python（原实现） | Rust（pixiv-core） | 状态 |
 |---|---|---:|
@@ -32,11 +33,14 @@ cargo test
 | `chapters/splitting.py`（纯函数部分） | `chapters/splitting.rs` | ✅ 已移植 + 测试 |
 | `downloads/parsing.py`（clean_filename / clean_html / parse_chapter_selection） | `downloads/parsing.rs` | ✅ 已移植 + 测试 |
 | `postprocess/book_info.py` | `postprocess/book_info.rs` | ✅ 已移植 + 测试 |
+| `chapters/overlay.py` | `chapters/overlay.rs` | ✅ 已移植 + 测试 |
+| `chapters/volumes.py` | `chapters/volumes.rs` | ✅ 已移植 + 测试 |
+| `postprocess/book_info_generator.py` | `postprocess/book_info_generator.rs` | ✅ 已移植 + 测试 |
+| `postprocess/formatting.py` | `postprocess/formatting.rs` | ✅ 已移植 + 测试 |
+| `postprocess/merging.py` | `postprocess/merging.rs` | ✅ 已移植 + 测试 |
 
 待移植（按优先级）：
 
-- `chapters/overlay.py`、`chapters/volumes.py`
-- `postprocess/formatting.py`、`postprocess/merging.py`、`postprocess/book_info_generator.py`
 - `epub/{builder,rendering,navigation,templates,illustrations,styles,planning}.py`
 - `downloads/{scraper,series,indexes,batch,http,config,paths,novel,...}.py`
 - `quick.py` → 一键成书编排
