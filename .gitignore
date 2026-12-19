@@ -29,3 +29,6 @@ pixiv_cookie.txt
 # Python
 __pycache__/
 *.py[cod]
+
+# Rust
+rust/target/

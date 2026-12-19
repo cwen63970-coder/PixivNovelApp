@@ -1,0 +1,4 @@
+[workspace]
+members = ["pixiv-core"]
+resolver = "2"
+

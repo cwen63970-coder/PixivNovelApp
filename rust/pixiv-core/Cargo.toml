@@ -1,0 +1,10 @@
+[package]
+name = "pixiv-core"
+version = "0.1.0"
+edition = "2021"
+description = "Rust port of the PixivNovelApp core logic (Pixiv novel -> EPUB)."
+
+[dependencies]
+regex = "1"
+serde_json = "1"
+

@@ -1,0 +1,55 @@
+# pixiv-core — PixivNovelApp 的 Rust 核心
+
+目标：Kotlin UI 不动，用 Rust 重写 `app/src/main/python` 的纯逻辑，最终替换
+Chaquopy。APK 仍由 GitHub Actions 构建（见 `.github/workflows/`）。
+
+## 目录
+
+```
+rust/
+├── Cargo.toml                 workspace
+└── pixiv-core/
+    └── src/
+        ├── chapters/{markers,splitting}.rs
+        ├── downloads/parsing.rs
+        └── postprocess/book_info.rs
+```
+
+## 运行
+
+```bash
+cd rust
+cargo test
+```
+
+## 移植进度
+
+第一批（本仓库首次提交）：**纯逻辑、无 IO 的模块**，并带与 Python 原实现对齐的单测。
+
+| Python（原实现） | Rust（pixiv-core） | 状态 |
+|---|---|---:|
+| `chapters/markers.py` | `chapters/markers.rs` | ✅ 已移植 + 测试 |
+| `chapters/splitting.py`（纯函数部分） | `chapters/splitting.rs` | ✅ 已移植 + 测试 |
+| `downloads/parsing.py`（clean_filename / clean_html / parse_chapter_selection） | `downloads/parsing.rs` | ✅ 已移植 + 测试 |
+| `postprocess/book_info.py` | `postprocess/book_info.rs` | ✅ 已移植 + 测试 |
+
+待移植（按优先级）：
+
+- `chapters/overlay.py`、`chapters/volumes.py`
+- `postprocess/formatting.py`、`postprocess/merging.py`、`postprocess/book_info_generator.py`
+- `epub/{builder,rendering,navigation,templates,illustrations,styles,planning}.py`
+- `downloads/{scraper,series,indexes,batch,http,config,paths,novel,...}.py`
+- `quick.py` → 一键成书编排
+- `app_bridge.py` → 6 个 JNI/UniFFI 入口（run_quick / run_single / run_collection /
+  fetch_series_chapters / fetch_collection_chapters / check_cookie）
+
+不移植（App 不用的上游 CLI 后处理）：`postprocess/cleaning.py`、`postprocess/auditing.py`、
+`postprocess/diffing.py`、`postprocess/revisions.py`、`postprocess/assembly.py`、
+`postprocess/processing_config.py`、`chapters/toc.py`、`chapters/splitter.py`、
+`chapters/numbering.py`、`chapters/scanning.py`、`postprocess_cli.py`、`download_cli.py` 等。
+
+## 约定
+
+- 模块名、函数名、行为尽量与 Python 原实现一一对应；doc comment 里写原文件路径。
+- 每条逻辑都配 `#[cfg(test)]` 单测，期望值从 Python 原实现的输出抄来（对拍）。
+- 需要调用系统时间、文件系统、网络的逻辑，放到后面的 `pixiv-bridge` 阶段，不混进纯逻辑。
