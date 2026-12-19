@@ -12,6 +12,7 @@ rust/
     └── src/
         ├── chapters/{markers,splitting,overlay,volumes}.rs
         ├── downloads/parsing.rs
+        ├── epub/{templates,planning,rendering,navigation,styles,illustrations}.rs
         └── postprocess/{book_info,book_info_generator,formatting,merging}.rs
 ```
 
@@ -38,10 +39,11 @@ cargo test
 | `postprocess/book_info_generator.py` | `postprocess/book_info_generator.rs` | ✅ 已移植 + 测试 |
 | `postprocess/formatting.py` | `postprocess/formatting.rs` | ✅ 已移植 + 测试 |
 | `postprocess/merging.py` | `postprocess/merging.rs` | ✅ 已移植 + 测试 |
+| `epub/{templates,planning,rendering,navigation,styles,illustrations}.py` | `epub/{templates,planning,rendering,navigation,styles,illustrations}.rs` | ✅ 已移植 + 测试 |
 
 待移植（按优先级）：
 
-- `epub/{builder,rendering,navigation,templates,illustrations,styles,planning}.py`
+- `epub/builder.py`（最后一块 EPUB 编排）
 - `downloads/{scraper,series,indexes,batch,http,config,paths,novel,...}.py`
 - `quick.py` → 一键成书编排
 - `app_bridge.py` → 6 个 JNI/UniFFI 入口（run_quick / run_single / run_collection /

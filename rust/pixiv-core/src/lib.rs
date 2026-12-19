@@ -6,4 +6,5 @@
 
 pub mod chapters;
 pub mod downloads;
+pub mod epub;
 pub mod postprocess;
