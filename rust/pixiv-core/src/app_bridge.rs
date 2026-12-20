@@ -1850,3 +1850,200 @@ mod logging_and_error_tests {
         assert!(text.contains("hello-log"));
     }
 }
+
+// ---------------------------------------------------------------------------
+// 按作者汇集：把一个作者的全部小说按发布时间排成一本“合集”
+// ---------------------------------------------------------------------------
+
+pub fn fetch_author_novels(url: &str, base_dir: &str, cookie: &str, log_path: &str) -> String {
+    let base = Path::new(base_dir);
+    let _ = std::fs::create_dir_all(base);
+    crate::logging::start(log_path);
+    crate::logging::info(&format!("开始按作者汇集: {url}"));
+    let novel_id = match parse_pixiv_novel_id(url) {
+        Ok(id) => id,
+        Err(e) => return err_json(&e),
+    };
+    let scraper = PixivNovelScraper::new(cookie, base);
+    let detail = match scraper.request_json(
+        &crate::downloads::endpoints::novel_detail_url(&novel_id),
+        Some(25),
+        "author collection seed request",
+    ) {
+        Ok(d) => d,
+        Err(e) => return err_json(&e),
+    };
+    if detail
+        .get("error")
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+    {
+        return err_json(
+            detail
+                .get("message")
+                .and_then(Value::as_str)
+                .unwrap_or("获取单篇信息失败"),
+        );
+    }
+    let body = detail.get("body").cloned().unwrap_or(Value::Null);
+    let author_id = value_string_field(&body, "userId").trim().to_string();
+    let author = value_string_field(&body, "userName").trim().to_string();
+    if author_id.is_empty() {
+        return err_json("单篇信息缺少作者 ID，无法按作者汇集");
+    }
+
+    let profile = match scraper.request_json(
+        &format!("https://www.pixiv.net/ajax/user/{author_id}/profile/all?lang=zh"),
+        Some(25),
+        "author works request",
+    ) {
+        Ok(v) => v,
+        Err(e) => return err_json(&e),
+    };
+    if profile
+        .get("error")
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+    {
+        return err_json(
+            profile
+                .get("message")
+                .and_then(Value::as_str)
+                .unwrap_or("获取作者作品列表失败"),
+        );
+    }
+    let novels = profile
+        .get("body")
+        .and_then(|b| b.get("novels"))
+        .cloned()
+        .unwrap_or(Value::Null);
+    let mut ids: Vec<String> = Vec::new();
+    match &novels {
+        Value::Object(obj) => {
+            for (k, v) in obj {
+                if !k.is_empty() && k.chars().all(|c| c.is_ascii_digit()) {
+                    ids.push(k.clone());
+                }
+                if let Value::String(s) = v {
+                    if s.chars().all(|c| c.is_ascii_digit()) {
+                        ids.push(s.clone());
+                    }
+                }
+            }
+        }
+        Value::Array(arr) => {
+            for item in arr {
+                if let Some(id) = item.get("id") {
+                    ids.push(match id {
+                        Value::String(s) => s.clone(),
+                        other => other.to_string(),
+                    });
+                }
+            }
+        }
+        _ => {}
+    }
+    ids.sort();
+    ids.dedup();
+    if ids.is_empty() {
+        return err_json("作者作品列表为空");
+    }
+
+    let mut items: Vec<Value> = Vec::new();
+    for id in &ids {
+        let Ok(d) = scraper.request_json(
+            &crate::downloads::endpoints::novel_detail_url(id),
+            Some(25),
+            "author novel detail request",
+        ) else {
+            continue;
+        };
+        let b = d.get("body").cloned().unwrap_or(Value::Null);
+        let title = value_string_field(&b, "title").trim().to_string();
+        if title.is_empty() {
+            continue;
+        }
+        let uid = value_string_field(&b, "userId").trim().to_string();
+        if !uid.is_empty() && uid != author_id {
+            continue;
+        }
+        let word_count = b
+            .get("characterCount")
+            .or_else(|| b.get("textCount"))
+            .or_else(|| b.get("wordCount"))
+            .cloned()
+            .unwrap_or(json!(0));
+        let upload_date = {
+            let u = value_string_field(&b, "uploadDate");
+            if u.is_empty() {
+                value_string_field(&b, "createDate")
+            } else {
+                u
+            }
+        };
+        items.push(
+            json!({"id": id, "title": title, "wordCount": word_count, "uploadDate": upload_date}),
+        );
+    }
+    if items.is_empty() {
+        return err_json("没有找到该作者的小说");
+    }
+    // 按 uploadDate 升序（发布时间顺序），相同时按 id 数字升序
+    items.sort_by(|a, b| {
+        let ak = (
+            a["uploadDate"].as_str().unwrap_or("").to_string(),
+            a["id"].as_str().unwrap_or("").to_string(),
+        );
+        let bk = (
+            b["uploadDate"].as_str().unwrap_or("").to_string(),
+            b["id"].as_str().unwrap_or("").to_string(),
+        );
+        ak.cmp(&bk)
+    });
+
+    // 用作者全部题目的最长公共前缀当默认书名（“小绿茶…” -> “小绿茶”）
+    let titles: Vec<Vec<char>> = items
+        .iter()
+        .map(|i| i["title"].as_str().unwrap_or("").chars().collect())
+        .collect();
+    let mut prefix: Vec<char> = titles.get(0).cloned().unwrap_or_default();
+    for t in titles.iter().skip(1) {
+        let mut i = 0;
+        while i < prefix.len() && i < t.len() && prefix[i] == t[i] {
+            i += 1;
+        }
+        prefix.truncate(i);
+    }
+    let mut book_title: String = prefix
+        .into_iter()
+        .collect::<String>()
+        .trim()
+        .trim_end_matches([' ', '，', '、', '。', '.'])
+        .to_string();
+    if book_title.chars().count() < 2 {
+        book_title = format!("作者合集_{author_id}");
+    }
+    if book_title.chars().count() > 30 {
+        book_title = book_title.chars().take(30).collect();
+    }
+
+    let collection_key = crate::app_bridge::collection_key(&author_id, &book_title);
+    let work_dir = collection_work_dir(base_dir, &collection_key);
+    let chapters_dir = scraper.build_chapters_dir(&work_dir);
+    let mut chapters: Vec<Value> = Vec::new();
+    for (i, item) in items.iter().enumerate() {
+        let position = (i + 1) as i64;
+        let downloaded = scraper.chapter_file_exists(&chapters_dir, &position.to_string());
+        chapters.push(json!({
+            "position": position,
+            "id": item["id"], "title": item["title"],
+            "wordCount": item["wordCount"], "uploadDate": item["uploadDate"],
+            "downloaded": downloaded
+        }));
+    }
+    crate::logging::info(&format!("按作者汇集完成：{} 篇", chapters.len()));
+    to_json_string(&json!({
+        "ok": true, "collectionKey": collection_key, "title": book_title,
+        "author": author, "total": chapters.len(), "chapters": chapters, "warnings": []
+    }))
+}

@@ -113,6 +113,11 @@ internal fun MainActivity.buildChapterSection(): LinearLayout {
         LinearLayout.LayoutParams.MATCH_PARENT, dp(44)
     ).apply { bottomMargin = dp(10) })
 
+    // 按作者汇集：作者全部小说按发布时间排成一本合集（仅合集模式用）
+    section.addView(actionText("按作者全部小说（合集模式，按发布时间）") {
+        fetchChapters(authorMode = true)
+    })
+
     chapterPanel = LinearLayout(this).apply {
         orientation = LinearLayout.VERTICAL
         visibility = View.GONE
@@ -200,8 +205,12 @@ internal fun MainActivity.buildChapterSection(): LinearLayout {
     return section
 }
 
-internal fun MainActivity.fetchChapters() {
+internal fun MainActivity.fetchChapters(authorMode: Boolean = false) {
     if (singleMode || taskRunning || checkingCookie || fetchingChapters || deleting) return
+    if (authorMode && !collectionMode) {
+        toast("按作者汇集请先切换到合集模式")
+        return
+    }
     val requestUrl = urlInput.text.toString().trim()
     if (requestUrl.isEmpty()) {
         toast(if (collectionMode) "请输入任意一章的单篇网址或 ID" else "请输入 Pixiv 系列网址或 ID")
@@ -225,7 +234,14 @@ internal fun MainActivity.fetchChapters() {
 
     Thread {
         val outcome = try {
-            if (requestCollection) {
+            if (authorMode) {
+                RustBridge.fetchAuthorNovels(
+                    requestUrl,
+                    workDir.absolutePath,
+                    cookie,
+                    File(workDir, "chapter-list.log").absolutePath
+                )
+            } else if (requestCollection) {
                 RustBridge.fetchCollectionChapters(
                     requestUrl,
                     workDir.absolutePath,

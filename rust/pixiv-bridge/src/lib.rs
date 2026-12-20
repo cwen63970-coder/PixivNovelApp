@@ -126,3 +126,21 @@ pub extern "system" fn Java_com_an_pixivnovel_RustBridge_checkCookie<'local>(
     );
     to_jstring(&mut env, out)
 }
+
+#[no_mangle]
+pub extern "system" fn Java_com_an_pixivnovel_RustBridge_fetchAuthorNovels<'local>(
+    mut env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    url: JString<'local>,
+    base_dir: JString<'local>,
+    cookie: JString<'local>,
+    log_path: JString<'local>,
+) -> jstring {
+    let out = pixiv_core::app_bridge::fetch_author_novels(
+        &read_string(&mut env, &url),
+        &read_string(&mut env, &base_dir),
+        &read_string(&mut env, &cookie),
+        &read_string(&mut env, &log_path),
+    );
+    to_jstring(&mut env, out)
+}

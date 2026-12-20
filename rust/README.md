@@ -52,3 +52,5 @@ cargo test --locked --all-targets
 - 每条逻辑都配 `#[cfg(test)]` 单测，期望值从 Python 原实现的输出抄来（对拍）。
 - JNI 接口：`com.an.pixivnovel.RustBridge.{runQuick,runSingle,runCollection,fetchSeriesChapters,fetchCollectionChapters,checkCookie}`，
   参数顺序与 Python `bridge.callAttr(...)` 调用一致，返回 JSON 字符串。
+
+另外 app_bridge 新增 `fetch_author_novels`：按作者 `profile/all` 拉全量小说，按 `uploadDate` 升序组装成合集（「按作者全部小说」按钮）。

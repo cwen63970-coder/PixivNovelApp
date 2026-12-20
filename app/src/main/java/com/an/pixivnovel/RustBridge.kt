@@ -47,6 +47,13 @@ object RustBridge {
         logPath: String
     ): String
 
+    external fun fetchAuthorNovels(
+        url: String,
+        baseDir: String,
+        cookie: String,
+        logPath: String
+    ): String
+
     external fun checkCookie(
         cookie: String,
         baseDir: String,
