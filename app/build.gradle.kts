@@ -19,7 +19,21 @@ android {
         }
     }
 
+    signingConfigs {
+        // 固定的调试签名：GitHub Actions 上每次构建都用同一把 key，
+        // 这样同包名的新旧 APK 可以互相覆盖安装。
+        create("sharedDebug") {
+            storeFile = file("pixivnovel-debug.jks")
+            storePassword = "android"
+            keyAlias = "androiddebugkey"
+            keyPassword = "android"
+        }
+    }
+
     buildTypes {
+        debug {
+            signingConfig = signingConfigs.getByName("sharedDebug")
+        }
         release {
             isMinifyEnabled = false
             proguardFiles(

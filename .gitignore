@@ -21,6 +21,7 @@ dist/
 # Signing (never commit)
 *.jks
 *.keystore
+!app/pixivnovel-debug.jks
 
 # Secrets
 .env

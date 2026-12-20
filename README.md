@@ -65,8 +65,8 @@ Release 需要先在 `app/build.gradle.kts` 配置自己的 `signingConfig`，�
 .\gradlew.bat :app:assembleRelease
 ```
 
-> debug APK 的签名与构建机器有关。用不同机器构建的 debug APK 通常不能互相覆盖安装；
-> 卸载会清掉应用私有目录里的 Cookie、账号和已下载内容，安装前先导出需要的 EPUB。
+> debug APK 使用仓库内固定的 `app/pixivnovel-debug.jks`（sharedDebug）签名；GitHub Actions
+> 每次构建签名一致，同包名可互相覆盖安装。历史版本曾用各构建机随机 debug key，需卸载一次。
 
 ## CI
 
@@ -184,9 +184,8 @@ Cookie、账号和上次输入链接保存在 `shared_prefs/settings.xml`。Andr
 - 遇到 Pixiv 429 限流时没有退避重试，剩余章节会快速失败；建议等待几分钟后重跑。
 - 合集发现是标题启发式匹配，极端命名下可能误认或漏认，下载前必须核对勾选列表。
 - Cookie 以明文保存在应用私有 SharedPreferences；没有加密存储，也没有删除单个账号的入口。
-- 当前产物是 debug 签名 APK；不同构建环境的 debug 签名通常不能覆盖安装，卸载会清掉
-  Cookie、账号和已下载内容。长期使用请配置自己的 release keystore。
-- APK 只包含 arm64-v8a 运行时（不支持 x86_64 模拟器），约 25 MB。
+- 当前产物是固定 sharedDebug 签名的 debug APK（`app/pixivnovel-debug.jks`），同包名可覆盖安装。
+- APK 只包含 arm64-v8a 运行时（不支持 x86_64 模拟器），约 9 MB。
 - 一次只处理一个链接，没有批量队列；并发数固定为 2，章间有延迟，暂无设置项。
 - 仓库没有自动化测试和 LICENSE 文件；分发 APK 或内容前请确认上游仓库许可证与
   Pixiv 的使用条款。仅建议个人使用。
