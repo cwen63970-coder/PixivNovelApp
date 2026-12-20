@@ -24,11 +24,12 @@
 ## 技术结构
 
 - UI：Kotlin + 原生 View，单页。
-- Python 运行时：Chaquopy 17.2.0（Python 3.12）。
-- 桥接层：`app/src/main/python/app_bridge.py`，向 Kotlin 暴露 `run_quick`、`run_single`、
-  `run_collection`、`check_cookie`、`fetch_series_chapters`、`fetch_collection_chapters`。
-- 核心工具包：`app/src/main/python/pixiv_novel_toolkit/`，来自上游仓库，并做了少量必要修改
-  （长标题文件名按字节截断、格式化阶段恢复完整标题等）。
+- 核心：Rust 版 `rust/pixiv-core`（`pixiv-core` + `pixiv-bridge` JNI），替代原 Chaquopy/Python。
+  6 个入口：`run_quick`、`run_single`、`run_collection`、`check_cookie`、
+  `fetch_series_chapters`、`fetch_collection_chapters`。
+- 桥接：`app/src/main/java/com/an/pixivnovel/RustBridge.kt` → `pixiv-bridge` cdylib
+  （`libpixiv_bridge.so`，arm64-v8a）。
+- 原 Python 实现 `app/src/main/python/` 保留在仓库作参考，不再参与构建。
 - 文件分享使用 FileProvider；导出使用系统 Storage Access Framework。
 
 ## 构建环境
@@ -40,9 +41,9 @@
 | Gradle | 8.13（wrapper 已带） |
 | AGP | 8.13.2 |
 | Kotlin | 2.2.20 |
-| Chaquopy | 17.2.0 |
+| Rust | stable（aarch64-linux-android target） |
+| Android NDK | 27.2.12479018 |
 | compileSdk / targetSdk / minSdk | 36 / 34 / 24 |
-| Python（构建机） | 3.12（需与 `chaquopy { version = "3.12" }` 的 minor 版本一致） |
 
 ## 构建
 
