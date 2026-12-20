@@ -1483,23 +1483,43 @@ pub fn fetch_collection_chapters(
         .map(|(k, _)| k.clone())
         .collect();
     if !missing.is_empty() {
-        for item_id in missing.iter().take(200) {
-            if let Ok(data) = scraper.request_json(
-                &crate::downloads::endpoints::novel_detail_url(item_id),
-                Some(25),
-                "author novel detail request",
-            ) {
-                let b = data.get("body").cloned().unwrap_or(Value::Null);
-                if !value_string_field(&b, "title").is_empty() {
-                    candidates.insert(item_id.clone(), json!({
-                        "id": item_id, "title": b.get("title").cloned().unwrap_or(Value::Null),
-                        "userId": b.get("userId").cloned().unwrap_or(json!(author_id)),
-                        "userName": b.get("userName").cloned().unwrap_or(json!(author)),
-                        "textCount": b.get("characterCount").or_else(|| b.get("wordCount")).cloned().unwrap_or(json!(0)),
-                        "uploadDate": b.get("uploadDate").or_else(|| b.get("createDate")).cloned().unwrap_or(json!(""))
-                    }));
+        // 原 Python 这里是 ThreadPoolExecutor(max_workers=4) 并发补详情。
+        let fill_tasks: Vec<(String, String)> = missing
+            .iter()
+            .take(200)
+            .map(|id| (id.clone(), String::new()))
+            .collect();
+        let found: std::sync::Mutex<Vec<(String, Value)>> = std::sync::Mutex::new(Vec::new());
+        execute_series_tasks(
+            &fill_tasks,
+            |(item_id, _)| {
+                if let Ok(data) = scraper.request_json(
+                    &crate::downloads::endpoints::novel_detail_url(item_id),
+                    Some(25),
+                    "author novel detail request",
+                ) {
+                    let b = data.get("body").cloned().unwrap_or(Value::Null);
+                    if !value_string_field(&b, "title").is_empty() {
+                        found.lock().unwrap().push((
+                            item_id.clone(),
+                            json!({
+                                "id": item_id, "title": b.get("title").cloned().unwrap_or(Value::Null),
+                                "userId": b.get("userId").cloned().unwrap_or(json!(author_id)),
+                                "userName": b.get("userName").cloned().unwrap_or(json!(author)),
+                                "textCount": b.get("characterCount").or_else(|| b.get("wordCount")).cloned().unwrap_or(json!(0)),
+                                "uploadDate": b.get("uploadDate").or_else(|| b.get("createDate")).cloned().unwrap_or(json!(""))
+                            }),
+                        ));
+                        return true;
+                    }
                 }
-            }
+                false
+            },
+            4,
+            false,
+        );
+        for (item_id, value) in found.into_inner().unwrap() {
+            candidates.insert(item_id, value);
         }
     }
 
