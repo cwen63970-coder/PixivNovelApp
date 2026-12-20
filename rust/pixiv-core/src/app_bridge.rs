@@ -15,6 +15,7 @@ use crate::downloads::series::{
     extract_series_contents, initial_series_metadata, next_series_cursor, parse_series_overview,
     SeriesMetadata,
 };
+use crate::downloads::series_flow::execute_series_tasks;
 use crate::epub::builder::EpubBuilder;
 use crate::postprocess::book_info::{format_update_date, format_word_count, parse_book_info_file};
 use crate::postprocess::formatting::BatchTxtFileFormatter;
@@ -620,38 +621,48 @@ fn download_selected_and_build(
         .map(|c| (c.position, c.id.clone()))
         .collect();
     let records = load_record_map(&csv_file);
-    let mut failed: Vec<i64> = Vec::new();
-    for chapter in chapters {
-        let position = chapter.position;
-        let files = chapter_text_files(&chapters_dir, position);
-        let force = !files.is_empty() && records.get(&position) != expected_ids.get(&position);
-        let ok = scraper.download_novel(
-            &chapter.id,
-            &format!("{:03}", position),
-            Some(&work_dir),
-            Some(&csv_file),
-            Some(&metadata_file),
-            Some(&summary_file),
-            force,
-        );
-        if !ok {
-            failed.push(position);
-        }
-        if ok && force {
+    let failed_mutex: std::sync::Mutex<Vec<i64>> = std::sync::Mutex::new(Vec::new());
+    let tasks: Vec<(String, String)> = chapters
+        .iter()
+        .map(|c| (c.position.to_string(), c.id.clone()))
+        .collect();
+    execute_series_tasks(
+        &tasks,
+        |(pos_text, id)| {
+            let position: i64 = pos_text.parse().unwrap_or(0);
             let files = chapter_text_files(&chapters_dir, position);
-            if let Some(newest) = files
-                .iter()
-                .max_by_key(|p| p.metadata().and_then(|m| m.modified()).ok())
-            {
-                for p in &files {
-                    if p != newest {
-                        let _ = std::fs::remove_file(p);
+            let force = !files.is_empty() && records.get(&position) != expected_ids.get(&position);
+            let ok = scraper.download_novel(
+                id,
+                &format!("{:03}", position),
+                Some(&work_dir),
+                Some(&csv_file),
+                Some(&metadata_file),
+                Some(&summary_file),
+                force,
+            );
+            if !ok {
+                failed_mutex.lock().unwrap().push(position);
+            }
+            if ok && force {
+                let files = chapter_text_files(&chapters_dir, position);
+                if let Some(newest) = files
+                    .iter()
+                    .max_by_key(|p| p.metadata().and_then(|m| m.modified()).ok())
+                {
+                    for p in &files {
+                        if p != newest {
+                            let _ = std::fs::remove_file(p);
+                        }
                     }
                 }
             }
-        }
-    }
-    let _ = workers;
+            ok
+        },
+        workers.max(1),
+        false,
+    );
+    let mut failed = failed_mutex.into_inner().unwrap();
     if !failed.is_empty() {
         failed.sort();
         return Err(format!(

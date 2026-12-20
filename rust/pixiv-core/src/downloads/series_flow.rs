@@ -75,12 +75,67 @@ pub fn fetch_series_catalog(
     })
 }
 
-/// 串行或并发执行系列任务。这里保留与 Python 相同的接口；当前实现串行。
+/// 串行或并发执行系列任务（std::thread::scope，无需外部依赖）。
 pub fn execute_series_tasks(
     tasks: &[(String, String)],
-    mut process_task: impl FnMut(&(String, String)) -> bool,
-    _workers: usize,
-    _index_only: bool,
+    process_task: impl Fn(&(String, String)) -> bool + Sync,
+    workers: usize,
+    index_only: bool,
 ) -> usize {
-    tasks.iter().filter(|task| process_task(task)).count()
+    if index_only || workers <= 1 {
+        return tasks.iter().filter(|task| process_task(task)).count();
+    }
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let next = AtomicUsize::new(0);
+    let success = AtomicUsize::new(0);
+    let nthreads = workers.min(tasks.len().max(1));
+    std::thread::scope(|scope| {
+        for _ in 0..nthreads {
+            scope.spawn(|| loop {
+                let i = next.fetch_add(1, Ordering::SeqCst);
+                if i >= tasks.len() {
+                    break;
+                }
+                if process_task(&tasks[i]) {
+                    success.fetch_add(1, Ordering::SeqCst);
+                }
+            });
+        }
+    });
+    success.load(Ordering::SeqCst)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[test]
+    fn execute_series_tasks_runs_concurrently() {
+        let tasks: Vec<(String, String)> = (0..8)
+            .map(|i| (format!("{i:03}"), "x".to_string()))
+            .collect();
+        let active = AtomicUsize::new(0);
+        let peak = AtomicUsize::new(0);
+        let ok = execute_series_tasks(
+            &tasks,
+            |_| {
+                let now = active.fetch_add(1, Ordering::SeqCst) + 1;
+                peak.fetch_max(now, Ordering::SeqCst);
+                std::thread::sleep(std::time::Duration::from_millis(5));
+                active.fetch_sub(1, Ordering::SeqCst);
+                true
+            },
+            4,
+            false,
+        );
+        assert_eq!(ok, 8);
+        assert!(peak.load(Ordering::SeqCst) > 1);
+    }
+
+    #[test]
+    fn execute_series_tasks_index_only_is_sequential() {
+        let tasks = vec![("001".to_string(), "x".to_string())];
+        assert_eq!(execute_series_tasks(&tasks, |_| true, 4, true), 1);
+    }
 }

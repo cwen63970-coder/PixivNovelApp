@@ -22,7 +22,9 @@ use crate::downloads::series::{
     build_series_tasks, initial_series_metadata, normalize_series_update_time,
     parse_series_overview, render_series_info, SeriesMetadata,
 };
-use crate::downloads::series_flow::{fetch_series_catalog, fetch_series_overview};
+use crate::downloads::series_flow::{
+    execute_series_tasks, fetch_series_catalog, fetch_series_overview,
+};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 
@@ -311,26 +313,30 @@ impl PixivNovelScraper {
             start_chapter,
             use_original,
         );
-        let mut success_count = 0usize;
-        for (fmt_num, n_id) in &tasks {
-            if only_update_csv {
-                if let Ok(n) = fmt_num.parse::<i64>() {
-                    save_chapter_record(n, n_id, &csv_file);
+        let success_count = execute_series_tasks(
+            &tasks,
+            |(fmt_num, n_id)| {
+                if only_update_csv {
+                    if let Ok(n) = fmt_num.parse::<i64>() {
+                        save_chapter_record(n, n_id, &csv_file);
+                    }
+                    true
+                } else {
+                    self.download_novel(
+                        n_id,
+                        fmt_num,
+                        Some(&output_folder),
+                        Some(&csv_file),
+                        Some(&metadata_file),
+                        Some(&summary_file),
+                        force,
+                    )
                 }
-                success_count += 1;
-            } else if self.download_novel(
-                n_id,
-                fmt_num,
-                Some(&output_folder),
-                Some(&csv_file),
-                Some(&metadata_file),
-                Some(&summary_file),
-                force,
-            ) {
-                success_count += 1;
-            }
-        }
-        let _ = (workers, success_count);
+            },
+            workers,
+            only_update_csv,
+        );
+        let _ = success_count;
 
         let real_word_count = self.sum_word_count_from_metadata(&metadata_file);
         if real_word_count > 0 && real_word_count != chapter_word_count {
