@@ -97,10 +97,10 @@ Release 需要先在 `app/build.gradle.kts` 配置自己的 `signingConfig`，�
 
 ## 输出位置
 
-应用私有目录（包名 `com.an.pixivnovel`）：
+应用私有目录（包名 `com.an.pixivnovel.rust`）：
 
 ```text
-/data/user/0/com.an.pixivnovel/files/work/
+/data/user/0/com.an.pixivnovel.rust/files/work/
 ├── series/series_<ID>/           # 系列
 │   ├── chapters/                 # 原始章节
 │   ├── standardized/             # 标准化章节

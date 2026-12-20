@@ -8,7 +8,7 @@ android {
     compileSdk = 36
 
     defaultConfig {
-        applicationId = "com.an.pixivnovel"
+        applicationId = "com.an.pixivnovel.rust"
         minSdk = 24
         targetSdk = 34
         versionCode = 13
