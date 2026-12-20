@@ -33,7 +33,7 @@ cargo test
 |---|---|---:|
 | `chapters/markers.py` | `chapters/markers.rs` | ✅ 已移植 + 测试 |
 | `chapters/splitting.py`（纯函数部分） | `chapters/splitting.rs` | ✅ 已移植 + 测试 |
-| `downloads/parsing.py`（clean_filename / clean_html / parse_chapter_selection） | `downloads/parsing.rs` | ✅ 已移植 + 测试 |
+| `downloads/parsing.py` | `downloads/parsing.rs` | ✅ 已移植 + 测试 |
 | `postprocess/book_info.py` | `postprocess/book_info.rs` | ✅ 已移植 + 测试 |
 | `chapters/overlay.py` | `chapters/overlay.rs` | ✅ 已移植 + 测试 |
 | `chapters/volumes.py` | `chapters/volumes.rs` | ✅ 已移植 + 测试 |
@@ -42,10 +42,11 @@ cargo test
 | `postprocess/merging.py` | `postprocess/merging.rs` | ✅ 已移植 + 测试 |
 | `epub/{templates,planning,rendering,navigation,styles,illustrations}.py` | `epub/{templates,planning,rendering,navigation,styles,illustrations}.rs` | ✅ 已移植 + 测试 |
 | `epub/builder.py`（除 Pillow 压缩） | `epub/builder.rs` | ✅ 已移植 + 测试 |
+| `downloads/{config,paths,series,indexes,batch}.py` | `downloads/{config,paths,series,indexes,batch}.rs` | ✅ 已移植 + 测试 |
 
 待移植（按优先级）：
 
-- `downloads/{scraper,series,indexes,batch,http,config,paths,novel,...}.py`
+- `downloads/{http,novel,novel_flow,series_flow,scraper}.py`
 - `quick.py` → 一键成书编排
 - `app_bridge.py` → 6 个 JNI/UniFFI 入口（run_quick / run_single / run_collection /
   fetch_series_chapters / fetch_collection_chapters / check_cookie）
