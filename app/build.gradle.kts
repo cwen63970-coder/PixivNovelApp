@@ -1,7 +1,6 @@
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
-    id("com.chaquo.python")
 }
 
 android {
@@ -42,14 +41,4 @@ android {
 
 dependencies {
     implementation("androidx.core:core:1.13.1")
-}
-
-chaquopy {
-    defaultConfig {
-        version = "3.12"
-        // 默认使用 PATH 中与 App 相同 minor 版本的 Python（本机为 3.12）。
-        pip {
-            install("requests")
-        }
-    }
 }

@@ -4,7 +4,9 @@
 //! 第一批只移植了无 IO / 无网络依赖的纯逻辑模块，其余模块见 `rust/README.md`
 //! 的进度表。
 
+pub mod app_bridge;
 pub mod chapters;
 pub mod downloads;
 pub mod epub;
 pub mod postprocess;
+pub mod quick;

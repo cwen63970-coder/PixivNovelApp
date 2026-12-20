@@ -1,4 +1,4 @@
 [workspace]
-members = ["pixiv-core"]
+members = ["pixiv-core", "pixiv-bridge"]
 resolver = "2"
 

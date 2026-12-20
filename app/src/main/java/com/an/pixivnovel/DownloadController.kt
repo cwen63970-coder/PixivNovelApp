@@ -34,7 +34,6 @@ import android.widget.TextView
 import android.widget.Toast
 import androidx.core.content.FileProvider
 import androidx.core.graphics.drawable.RoundedBitmapDrawableFactory
-import com.chaquo.python.Python
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -105,34 +104,30 @@ internal fun MainActivity.startDownload() {
 
     Thread {
         val outcome = try {
-            val bridge = Python.getInstance().getModule("app_bridge")
             if (collectionMode) {
-                bridge.callAttr(
-                    "run_collection",
+                RustBridge.runCollection(
                     selectionJson,
                     workDir.absolutePath,
                     cookie,
                     2,
                     logFile.absolutePath
-                ).toString()
+                )
             } else if (singleMode) {
-                bridge.callAttr(
-                    "run_single",
+                RustBridge.runSingle(
                     url,
                     workDir.absolutePath,
                     cookie,
                     logFile.absolutePath
-                ).toString()
+                )
             } else {
-                bridge.callAttr(
-                    "run_quick",
+                RustBridge.runQuick(
                     url,
                     workDir.absolutePath,
                     cookie,
                     2,
                     logFile.absolutePath,
                     selectionJson
-                ).toString()
+                )
             }
         } catch (t: Throwable) {
             JSONObject()

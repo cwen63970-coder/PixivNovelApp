@@ -34,7 +34,6 @@ import android.widget.TextView
 import android.widget.Toast
 import androidx.core.content.FileProvider
 import androidx.core.graphics.drawable.RoundedBitmapDrawableFactory
-import com.chaquo.python.Python
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -226,14 +225,21 @@ internal fun MainActivity.fetchChapters() {
 
     Thread {
         val outcome = try {
-            val bridge = Python.getInstance().getModule("app_bridge")
-            bridge.callAttr(
-                if (requestCollection) "fetch_collection_chapters" else "fetch_series_chapters",
-                requestUrl,
-                workDir.absolutePath,
-                cookie,
-                File(workDir, "chapter-list.log").absolutePath
-            ).toString()
+            if (requestCollection) {
+                RustBridge.fetchCollectionChapters(
+                    requestUrl,
+                    workDir.absolutePath,
+                    cookie,
+                    File(workDir, "chapter-list.log").absolutePath
+                )
+            } else {
+                RustBridge.fetchSeriesChapters(
+                    requestUrl,
+                    workDir.absolutePath,
+                    cookie,
+                    File(workDir, "chapter-list.log").absolutePath
+                )
+            }
         } catch (t: Throwable) {
             JSONObject()
                 .put("ok", false)
