@@ -29,7 +29,7 @@
   `fetch_series_chapters`、`fetch_collection_chapters`。
 - 桥接：`app/src/main/java/com/an/pixivnovel/RustBridge.kt` → `pixiv-bridge` cdylib
   （`libpixiv_bridge.so`，arm64-v8a）。
-- 原 Python 实现 `app/src/main/python/` 保留在仓库作参考，不再参与构建。
+- 原 Python 实现 `app/src/main/python/` 已删除（重写后不再保留）。
 - 文件分享使用 FileProvider；导出使用系统 Storage Access Framework。
 
 ## 构建环境

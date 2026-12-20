@@ -8,5 +8,6 @@ pub mod app_bridge;
 pub mod chapters;
 pub mod downloads;
 pub mod epub;
+pub mod logging;
 pub mod postprocess;
 pub mod quick;

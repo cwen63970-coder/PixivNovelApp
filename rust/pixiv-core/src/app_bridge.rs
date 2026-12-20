@@ -29,7 +29,41 @@ use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
 fn err_json(message: &str) -> String {
-    json!({"ok": false, "error": message}).to_string()
+    // 对应 Python app_bridge._failure_payload 的分类
+    if let Some(start) = message.find("HTTP status ") {
+        let digits: String = message[start + "HTTP status ".len()..]
+            .chars()
+            .take_while(|c| c.is_ascii_digit())
+            .collect();
+        if let Ok(code) = digits.parse::<u16>() {
+            if code == 401 || code == 403 {
+                return json!({
+                    "ok": false,
+                    "authError": true,
+                    "error": format!("Cookie 未登录、已过期或没有权限（HTTP {code}）。请点账号栏「重新检测」，或重新粘贴 Cookie 后再试。")
+                })
+                .to_string();
+            }
+            if code == 429 {
+                return json!({
+                    "ok": false,
+                    "authError": false,
+                    "error": "Pixiv 返回 429 限流，请等待几分钟后再试。"
+                })
+                .to_string();
+            }
+        }
+    }
+    let lower = message.to_lowercase();
+    if lower.contains("timed out") || lower.contains("timeout") {
+        return json!({
+            "ok": false,
+            "authError": false,
+            "error": "请求超时，请检查网络或 VPN 后重试。"
+        })
+        .to_string();
+    }
+    json!({"ok": false, "authError": false, "error": message}).to_string()
 }
 
 fn to_json_string(value: &Value) -> String {
@@ -196,7 +230,8 @@ fn series_content_metadata(data: &Value) -> HashMap<String, Value> {
 pub fn fetch_series_chapters(url: &str, base_dir: &str, cookie: &str, log_path: &str) -> String {
     let base = Path::new(base_dir);
     let _ = std::fs::create_dir_all(base);
-    let _ = log_path;
+    crate::logging::start(log_path);
+    crate::logging::info(&format!("开始获取系列章节列表: {url}"));
     let series_id = match parse_pixiv_series_id(url) {
         Ok(id) => id,
         Err(e) => return err_json(&e),
@@ -278,6 +313,62 @@ pub fn fetch_series_chapters(url: &str, base_dir: &str, cookie: &str, log_path: 
             break;
         }
         last_order = next;
+    }
+
+    if chapters
+        .iter()
+        .any(|c| c["title"].as_str().unwrap_or("").is_empty())
+    {
+        if let Ok(data) = scraper.request_json(
+            &format!("https://www.pixiv.net/ajax/novel/series/{series_id}/content_titles?lang=zh"),
+            Some(25),
+            "series content titles request",
+        ) {
+            let body = data.get("body").cloned().unwrap_or(json!([]));
+            let entries: Vec<Value> = if body.is_array() {
+                body.as_array().cloned().unwrap_or_default()
+            } else {
+                let keys = ["contentTitles", "seriesContents", "novels"];
+                keys.iter()
+                    .find_map(|k| body.get(*k).and_then(Value::as_array).cloned())
+                    .unwrap_or_default()
+            };
+            let mut titles: HashMap<String, String> = HashMap::new();
+            for entry in entries {
+                if let Some(obj) = entry.as_object() {
+                    if let Some(id) = obj.get("id") {
+                        let id_text = match id {
+                            Value::String(s) => s.clone(),
+                            other => other.to_string(),
+                        };
+                        let title = obj
+                            .get("title")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .trim()
+                            .to_string();
+                        titles.insert(id_text, title);
+                    }
+                }
+            }
+            let mut filled = 0;
+            for chapter in chapters.iter_mut() {
+                let title_empty = chapter["title"].as_str().unwrap_or("").is_empty();
+                if title_empty {
+                    if let Some(id) = chapter["id"].as_str() {
+                        if let Some(title) = titles.get(id) {
+                            if !title.is_empty() {
+                                chapter["title"] = json!(title);
+                                filled += 1;
+                            }
+                        }
+                    }
+                }
+            }
+            if filled > 0 {
+                crate::logging::info(&format!("已用标题列表接口补齐 {filled} 章标题"));
+            }
+        }
     }
 
     if chapters.is_empty() {
@@ -784,7 +875,8 @@ pub fn run_quick(
 ) -> String {
     let base = Path::new(base_dir);
     let _ = std::fs::create_dir_all(base);
-    let _ = log_path;
+    crate::logging::start(log_path);
+    crate::logging::info(&format!("开始处理: {url}"));
     if !selection_json.trim().is_empty() {
         let Some(selection) = parse_selection(selection_json) else {
             return err_json("选章数据无效");
@@ -837,7 +929,8 @@ fn value_string_field(value: &Value, key: &str) -> String {
 pub fn run_single(novel_target: &str, base_dir: &str, cookie: &str, log_path: &str) -> String {
     let base = Path::new(base_dir);
     let _ = std::fs::create_dir_all(base);
-    let _ = log_path;
+    crate::logging::start(log_path);
+    crate::logging::info("开始处理单篇");
     let novel_id = match parse_pixiv_novel_id(novel_target) {
         Ok(id) => id,
         Err(e) => return err_json(&e),
@@ -1005,7 +1098,8 @@ fn download_avatar(
 pub fn check_cookie(cookie: &str, base_dir: &str, log_path: &str) -> String {
     let base = Path::new(base_dir);
     let _ = std::fs::create_dir_all(base);
-    let _ = log_path;
+    crate::logging::start(log_path);
+    crate::logging::info("开始检测 Cookie");
     let scraper = PixivNovelScraper::new(cookie, base);
     let data = match scraper.request_json(
         "https://www.pixiv.net/ajax/user/self?lang=zh",
@@ -1375,7 +1469,8 @@ pub fn fetch_collection_chapters(
 ) -> String {
     let base = Path::new(base_dir);
     let _ = std::fs::create_dir_all(base);
-    let _ = log_path;
+    crate::logging::start(log_path);
+    crate::logging::info(&format!("开始自动发现合集: {url}"));
     let novel_id = match parse_pixiv_novel_id(url) {
         Ok(id) => id,
         Err(e) => return err_json(&e),
@@ -1692,7 +1787,8 @@ pub fn run_collection(
 ) -> String {
     let base = Path::new(base_dir);
     let _ = std::fs::create_dir_all(base);
-    let _ = log_path;
+    crate::logging::start(log_path);
+    crate::logging::info("开始合集成书");
     let Some(selection) = parse_selection(selection_json) else {
         return err_json("请先查找同系列并勾选要下载的篇目");
     };
@@ -1725,5 +1821,32 @@ mod tests {
         assert_eq!(extract_chapter_number("序章"), Some(0));
         assert_eq!(extract_book_title("《测试书》 第3章"), "测试书");
         assert!(titles_match("测试书", "测试书 第3章 标题", ""));
+    }
+}
+
+#[cfg(test)]
+mod logging_and_error_tests {
+    use super::*;
+
+    #[test]
+    fn error_classification() {
+        let v: Value = serde_json::from_str(&err_json("HTTP status 403")).unwrap();
+        assert_eq!(v["authError"], true);
+        assert!(v["error"].as_str().unwrap().contains("HTTP 403"));
+        let v: Value = serde_json::from_str(&err_json("HTTP status 429")).unwrap();
+        assert!(v["error"].as_str().unwrap().contains("429"));
+        let v: Value = serde_json::from_str(&err_json("connection error: timed out")).unwrap();
+        assert!(v["error"].as_str().unwrap().contains("超时"));
+        let v: Value = serde_json::from_str(&err_json("something else")).unwrap();
+        assert_eq!(v["authError"], false);
+    }
+
+    #[test]
+    fn logging_writes_file() {
+        let path = std::env::temp_dir().join(format!("pixiv-core-log-{}.log", std::process::id()));
+        crate::logging::start(path.to_str().unwrap());
+        crate::logging::info("hello-log");
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("hello-log"));
     }
 }

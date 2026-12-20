@@ -401,6 +401,11 @@ impl EpubBuilder {
         if spine_items.is_empty() {
             return None;
         }
+        crate::logging::info(&format!(
+            "EPUB 打包开始: {} 章 -> {}",
+            chapters.len(),
+            self.output_file.display()
+        ));
 
         let _ = BookInfoGenerator::from_dirs(&self.input_folders).update_word_count_for_merge(
             None,
@@ -582,6 +587,7 @@ impl EpubBuilder {
         zip.start_file("OEBPS/nav.xhtml", deflated).ok()?;
         zip.write_all(nav.as_bytes()).ok()?;
         zip.finish().ok()?;
+        crate::logging::info(&format!("EPUB 生成完成: {}", self.output_file.display()));
         Some(self.output_file.clone())
     }
 }

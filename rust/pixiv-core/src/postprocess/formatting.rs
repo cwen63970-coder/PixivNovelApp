@@ -203,6 +203,11 @@ impl BatchTxtFileFormatter {
                 .unwrap_or(0)
         });
 
+        crate::logging::info(&format!(
+            "共发现 {} 个 txt 文件；punct={}",
+            text_files.len(),
+            self.punct
+        ));
         let metadata_titles = self.load_metadata_titles();
         let mut main_chapter_count: i64 = 1;
         for (index, (text_file, input_path)) in text_files.iter().enumerate() {
@@ -281,6 +286,7 @@ impl BatchTxtFileFormatter {
         }
 
         BookInfoGenerator::new(&self.input_folder).generate(&self.output_folder)?;
+        crate::logging::info("批量格式化完成");
         Ok(())
     }
 }

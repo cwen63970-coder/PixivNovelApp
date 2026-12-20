@@ -195,6 +195,10 @@ impl PixivNovelScraper {
             return true;
         }
 
+        crate::logging::info(&format!(
+            "开始下载第{}章（novel {}）",
+            chapter_num, novel_id
+        ));
         let data = match self.request_json(
             &novel_detail_url(&novel_id),
             Some(25),
@@ -230,6 +234,7 @@ impl PixivNovelScraper {
         if std::fs::write(&filepath, content).is_err() {
             return false;
         }
+        crate::logging::info(&format!("章节保存成功: {}", filepath.display()));
 
         if let Ok(n) = chapter_num.parse::<i64>() {
             save_chapter_record(n, &novel_id, &csv_file);
@@ -288,6 +293,9 @@ impl PixivNovelScraper {
         series_info = catalog.metadata;
 
         let total_chapters = chapter_ids.len() as i64;
+        crate::logging::info(&format!(
+            "Series resolved successfully. Total chapters found: {total_chapters}."
+        ));
         if total_chapters == 0 {
             return false;
         }
@@ -322,6 +330,7 @@ impl PixivNovelScraper {
                     }
                     true
                 } else {
+                    crate::logging::info(&format!("下载第 {} 章（novel {}）", fmt_num, n_id));
                     self.download_novel(
                         n_id,
                         fmt_num,

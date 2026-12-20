@@ -69,6 +69,7 @@ impl TxtFileMerger {
             }
         }
 
+        crate::logging::info(&format!("正在合并 {} 个文件", collected.len()));
         let mut sorted_keys: Vec<String> = collected.iter().map(|(k, _)| k.clone()).collect();
         sorted_keys.sort_by_key(|key| sort_key(key));
 
@@ -119,6 +120,10 @@ impl TxtFileMerger {
             }
         }
         std::fs::write(&self.output_file, output).ok()?;
+        crate::logging::info(&format!(
+            "合并完成，输出文件为: {}",
+            self.output_file.display()
+        ));
         Some(self.output_file.clone())
     }
 

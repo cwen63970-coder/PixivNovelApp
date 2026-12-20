@@ -94,6 +94,9 @@ pub fn build_series_book(
     } else {
         options.workers
     };
+    crate::logging::info("===== 一键成书开始 =====");
+    crate::logging::info(&format!("系列 ID: {series_id}"));
+    crate::logging::info("[1/4] 下载系列正文、封面与插图");
     let downloaded = scraper.download_series(&series_id, 1, false, "", options.force, workers);
     if !downloaded {
         return None;
@@ -106,6 +109,7 @@ pub fn build_series_book(
         return None;
     }
 
+    crate::logging::info("[2/4] 按默认配置标准化章节");
     BatchTxtFileFormatter::new(&chapters_dir, &standardized_dir)
         .with_punct(options.punct)
         .format_all_files()
@@ -123,6 +127,7 @@ pub fn build_series_book(
     let epub_file = work_dir.join(format!("{output_stem}.epub"));
     let source_dirs = vec![standardized_dir.clone(), corrected_dir.clone()];
 
+    crate::logging::info("[3/4] 合并全书 TXT");
     let mut merger = TxtFileMerger::new(source_dirs.clone(), &txt_file);
     merger.update_info = true;
     merger.volumes_file = options.volumes_file.clone();
@@ -130,6 +135,7 @@ pub fn build_series_book(
     merger.maker = options.maker.clone();
     merger.merge_txt_files()?;
 
+    crate::logging::info("[4/4] 使用默认样式打包 EPUB");
     let mut builder = EpubBuilder::new(source_dirs, &epub_file);
     builder.title = options.title.clone();
     builder.author = options.author.clone();
@@ -139,6 +145,7 @@ pub fn build_series_book(
     builder.illustrations_file = options.illustrations_file.clone();
     builder.build()?;
 
+    crate::logging::info("===== 一键成书完成 =====");
     Some(QuickBuildResult {
         series_id,
         work_dir,
