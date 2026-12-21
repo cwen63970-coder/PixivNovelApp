@@ -24,11 +24,12 @@
 ## 技术结构
 
 - UI：Kotlin + 原生 View，单页。
-- Python 运行时：Chaquopy 17.2.0（Python 3.12）。
-- 桥接层：`app/src/main/python/app_bridge.py`，向 Kotlin 暴露 `run_quick`、`run_single`、
-  `run_collection`、`check_cookie`、`fetch_series_chapters`、`fetch_collection_chapters`。
-- 核心工具包：`app/src/main/python/pixiv_novel_toolkit/`，来自上游仓库，并做了少量必要修改
-  （长标题文件名按字节截断、格式化阶段恢复完整标题等）。
+- 核心：Rust 版 `rust/pixiv-core`（`pixiv-core` + `pixiv-bridge` JNI），替代原 Chaquopy/Python。
+  6 个入口：`run_quick`、`run_single`、`run_collection`、`check_cookie`、
+  `fetch_series_chapters`、`fetch_collection_chapters`。
+- 桥接：`app/src/main/java/com/an/pixivnovel/RustBridge.kt` → `pixiv-bridge` cdylib
+  （`libpixiv_bridge.so`，arm64-v8a）。
+- 原 Python 实现 `app/src/main/python/` 已删除（重写后不再保留）。
 - 文件分享使用 FileProvider；导出使用系统 Storage Access Framework。
 
 ## 构建环境
@@ -40,9 +41,9 @@
 | Gradle | 8.13（wrapper 已带） |
 | AGP | 8.13.2 |
 | Kotlin | 2.2.20 |
-| Chaquopy | 17.2.0 |
+| Rust | stable（aarch64-linux-android target） |
+| Android NDK | 27.2.12479018 |
 | compileSdk / targetSdk / minSdk | 36 / 34 / 24 |
-| Python（构建机） | 3.12（需与 `chaquopy { version = "3.12" }` 的 minor 版本一致） |
 
 ## 构建
 
@@ -64,8 +65,8 @@ Release 需要先在 `app/build.gradle.kts` 配置自己的 `signingConfig`，�
 .\gradlew.bat :app:assembleRelease
 ```
 
-> debug APK 的签名与构建机器有关。用不同机器构建的 debug APK 通常不能互相覆盖安装；
-> 卸载会清掉应用私有目录里的 Cookie、账号和已下载内容，安装前先导出需要的 EPUB。
+> debug APK 使用仓库内固定的 `app/pixivnovel-debug.jks`（sharedDebug）签名；GitHub Actions
+> 每次构建签名一致，同包名可互相覆盖安装。历史版本曾用各构建机随机 debug key，需卸载一次。
 
 ## CI
 
@@ -96,10 +97,10 @@ Release 需要先在 `app/build.gradle.kts` 配置自己的 `signingConfig`，�
 
 ## 输出位置
 
-应用私有目录（包名 `com.an.pixivnovel`）：
+应用私有目录（包名 `com.an.pixivnovel.rust`）：
 
 ```text
-/data/user/0/com.an.pixivnovel/files/work/
+/data/user/0/com.an.pixivnovel.rust/files/work/
 ├── series/series_<ID>/           # 系列
 │   ├── chapters/                 # 原始章节
 │   ├── standardized/             # 标准化章节
@@ -183,9 +184,8 @@ Cookie、账号和上次输入链接保存在 `shared_prefs/settings.xml`。Andr
 - 遇到 Pixiv 429 限流时没有退避重试，剩余章节会快速失败；建议等待几分钟后重跑。
 - 合集发现是标题启发式匹配，极端命名下可能误认或漏认，下载前必须核对勾选列表。
 - Cookie 以明文保存在应用私有 SharedPreferences；没有加密存储，也没有删除单个账号的入口。
-- 当前产物是 debug 签名 APK；不同构建环境的 debug 签名通常不能覆盖安装，卸载会清掉
-  Cookie、账号和已下载内容。长期使用请配置自己的 release keystore。
-- APK 只包含 arm64-v8a 运行时（不支持 x86_64 模拟器），约 25 MB。
+- 当前产物是固定 sharedDebug 签名的 debug APK（`app/pixivnovel-debug.jks`），同包名可覆盖安装。
+- APK 只包含 arm64-v8a 运行时（不支持 x86_64 模拟器），约 9 MB。
 - 一次只处理一个链接，没有批量队列；并发数固定为 2，章间有延迟，暂无设置项。
 - 仓库没有自动化测试和 LICENSE 文件；分发 APK 或内容前请确认上游仓库许可证与
   Pixiv 的使用条款。仅建议个人使用。

@@ -1,7 +1,6 @@
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
-    id("com.chaquo.python")
 }
 
 android {
@@ -9,7 +8,7 @@ android {
     compileSdk = 36
 
     defaultConfig {
-        applicationId = "com.an.pixivnovel"
+        applicationId = "com.an.pixivnovel.rust"
         minSdk = 24
         targetSdk = 34
         versionCode = 13
@@ -20,7 +19,21 @@ android {
         }
     }
 
+    signingConfigs {
+        // 固定的调试签名：GitHub Actions 上每次构建都用同一把 key，
+        // 这样同包名的新旧 APK 可以互相覆盖安装。
+        create("sharedDebug") {
+            storeFile = file("pixivnovel-debug.jks")
+            storePassword = "android"
+            keyAlias = "androiddebugkey"
+            keyPassword = "android"
+        }
+    }
+
     buildTypes {
+        debug {
+            signingConfig = signingConfigs.getByName("sharedDebug")
+        }
         release {
             isMinifyEnabled = false
             proguardFiles(
@@ -42,14 +55,4 @@ android {
 
 dependencies {
     implementation("androidx.core:core:1.13.1")
-}
-
-chaquopy {
-    defaultConfig {
-        version = "3.12"
-        // 默认使用 PATH 中与 App 相同 minor 版本的 Python（本机为 3.12）。
-        pip {
-            install("requests")
-        }
-    }
 }

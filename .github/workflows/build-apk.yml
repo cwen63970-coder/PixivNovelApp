@@ -24,10 +24,13 @@ jobs:
           distribution: temurin
           java-version: "17"
 
-      - name: Set up Python 3.12
-        uses: actions/setup-python@v5
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
         with:
-          python-version: "3.12"
+          targets: aarch64-linux-android
+
+      - name: Install cargo-ndk
+        run: cargo install cargo-ndk --locked
 
       - name: Install Android SDK components
         run: |
@@ -39,7 +42,13 @@ jobs:
             SDKMANAGER="$ANDROID_HOME/tools/bin/sdkmanager"
           fi
           yes | "$SDKMANAGER" --licenses >/dev/null 2>&1 || true
-          "$SDKMANAGER" "platforms;android-36" "build-tools;36.0.0"
+          "$SDKMANAGER" "platforms;android-36" "build-tools;36.0.0" "ndk;27.2.12479018"
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/27.2.12479018" >> "$GITHUB_ENV"
+
+      - name: Build Rust bridge
+        run: |
+          cd rust
+          cargo ndk -t arm64-v8a -o ../app/src/main/jniLibs build --release --locked -p pixiv-bridge
 
       - name: Build debug APK
         run: |
