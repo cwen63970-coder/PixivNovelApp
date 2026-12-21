@@ -56,3 +56,17 @@ android {
 dependencies {
     implementation("androidx.core:core:1.13.1")
 }
+
+// 构建 APK 前自动交叉编译 Rust JNI 库（需要 cargo-ndk 与 Android NDK）。
+val buildRustBridge = tasks.register<Exec>("buildRustBridge") {
+    workingDir = rootProject.file("rust")
+    commandLine(
+        "cargo", "ndk", "-t", "arm64-v8a",
+        "-o", "../app/src/main/jniLibs",
+        "build", "--release", "--locked", "-p", "pixiv-bridge"
+    )
+}
+
+tasks.named("preBuild") {
+    dependsOn(buildRustBridge)
+}

@@ -48,23 +48,19 @@
 
 ## 构建
 
-需要 Rust stable、`aarch64-linux-android` target、`cargo-ndk` 和 Android NDK 27.2.12479018。
-Gradle 不会自动编译 Rust，先产出 JNI 库再打 APK：
+需要 Rust stable、`aarch64-linux-android` target、`cargo-ndk` 和 Android NDK（CI 使用
+27.2.12479018）。Gradle 的 `buildRustBridge` 任务会在打包前自动运行 `cargo ndk`，
+生成 `app/src/main/jniLibs/arm64-v8a/libpixiv_bridge.so`：
 
 ```powershell
 rustup target add aarch64-linux-android
-cargo install cargo-ndk --locked
-$env:ANDROID_NDK_HOME = "C:\path\to\Android\Sdk\ndk\27.2.12479018"
-cd rust
-cargo ndk -t arm64-v8a -o ../app/src/main/jniLibs build --release --locked -p pixiv-bridge
-cd ..
+cargo install cargo-ndk --version 4.1.2 --locked
 $env:JAVA_HOME = "C:\path\to\jdk-17"
 .\gradlew.bat :app:assembleDebug
 ```
 
-Linux / macOS 使用 `./gradlew :app:assembleDebug`。缺少
-`app/src/main/jniLibs/arm64-v8a/libpixiv_bridge.so` 时 APK 仍能编译，但运行时会出现
-`UnsatisfiedLinkError`。
+Linux / macOS 使用 `./gradlew :app:assembleDebug`。`cargo-ndk` 会自动查找已安装的 NDK；
+找不到时可设置 `ANDROID_NDK_HOME` 指向 NDK 目录。
 
 产物：`app\build\outputs\apk\debug\app-debug.apk`
 
@@ -151,7 +147,7 @@ Cookie、账号和上次输入链接保存在 `shared_prefs/settings.xml`。Andr
 
 ### Rust 核心（当前）
 
-- `cargo test --locked --all-targets`：51 passed（纯逻辑、模板、索引并发、路径校验等）。
+- `cargo test --locked --all-targets`：53 passed（纯逻辑、模板、索引并发、路径校验等）。
 - GitHub Actions `Rust core` 与 `Build APK` 均通过；`:app:assembleDebug` 本地构建通过。
 - Rust 版尚未在真机上逐项复测；网络下载、JNI、EPUB 打包的端到端行为需要真机确认。
 
@@ -189,6 +185,10 @@ Cookie、账号和上次输入链接保存在 `shared_prefs/settings.xml`。Andr
   - JNI 入口统一 `catch_unwind`；修复全角数字日期与超长章节选择数字导致的 panic。
   - 多卷 EPUB 的卷页补上 `vol` 字段，恢复嵌套目录；模板改为单次替换，避免标题里的 `{body}` 被二次展开。
   - HTTP 超时改为连接/读/写分别计时，不再把慢速大文件按整次请求截止误杀。
+  - 标题相似度改为 Python `SequenceMatcher` 等价实现（含 `autojunk`），与旧版判定一致；作者模式按日期字段数值排序。
+  - 日志改用本地时区并自动创建父目录，空 `log_path` 回落到默认日志文件；EPUB 读取章节或插图信息失败、接口缺正文 `content` 时不再静默成功。
+  - CI 增加 Rust 测试门禁（tag 发布也先跑 `cargo test`）、权限收敛为默认只读、固定 `cargo-ndk` 版本并启用 Rust/Gradle 缓存。
+  - Gradle `preBuild` 自动执行 `cargo ndk` 生成 JNI 库，本地直接 `assembleDebug` 不会再漏掉 `.so`。
 
 ## 已知限制
 
@@ -198,9 +198,8 @@ Cookie、账号和上次输入链接保存在 `shared_prefs/settings.xml`。Andr
 - 合集发现是标题启发式匹配，极端命名下可能误认或漏认，下载前必须核对勾选列表。
 - Cookie 以明文保存在应用私有 SharedPreferences；没有加密存储，也没有删除单个账号的入口。
 - 当前产物是固定 sharedDebug 签名的 debug APK（`app/pixivnovel-debug.jks`），同包名可覆盖安装。
-- APK 只包含 arm64-v8a 运行时（不支持 x86_64 模拟器），约 9 MB。
+- APK 只包含 arm64-v8a 运行时（不支持 x86_64 模拟器）。
 - 一次只处理一个链接，没有批量队列；并发数固定为 2，章间有延迟，暂无设置项。
-- Rust 版尚未真机逐项复测；Pillow 图片压缩（`image_quality`）与 EPUB 样式预设参数未移植，
-  合集标题相似度使用 LCS 近似（与 Python `SequenceMatcher` 略有差异）。
+- Rust 版尚未真机逐项复测；Pillow 图片压缩（`image_quality`）与 EPUB 样式预设参数未移植。
 - 仓库没有 LICENSE 文件；分发 APK 或内容前请确认上游仓库许可证与 Pixiv 的使用条款。
   仅建议个人使用。

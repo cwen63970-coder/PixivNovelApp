@@ -32,10 +32,16 @@ fn write_atomic(path: &Path, bytes: &[u8]) {
         .unwrap_or("index");
     let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
     let tmp = parent.join(format!(".{stem}.tmp-{}-{seq}", std::process::id()));
-    if std::fs::write(&tmp, bytes).is_ok() {
-        if std::fs::rename(&tmp, path).is_err() {
-            let _ = std::fs::remove_file(&tmp);
-        }
+    if let Err(error) = std::fs::write(&tmp, bytes) {
+        crate::logging::info(&format!("写入临时索引失败（{}）：{error}", tmp.display()));
+        return;
+    }
+    if let Err(error) = std::fs::rename(&tmp, path) {
+        crate::logging::info(&format!(
+            "替换索引文件失败（{}）：{error}",
+            path.display()
+        ));
+        let _ = std::fs::remove_file(&tmp);
     }
 }
 

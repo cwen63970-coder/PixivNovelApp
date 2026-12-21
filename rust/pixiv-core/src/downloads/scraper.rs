@@ -252,6 +252,17 @@ impl PixivNovelScraper {
             ));
             return false;
         }
+        if data
+            .get("body")
+            .and_then(|body| body.get("content"))
+            .and_then(Value::as_str)
+            .is_none()
+        {
+            self.record_error(format!(
+                "第{chapter_num}章（novel {novel_id}）：接口缺少正文 content"
+            ));
+            return false;
+        }
         let novel = parse_novel_payload(&data);
         let mut content = localize_embedded_images(
             &novel.content,

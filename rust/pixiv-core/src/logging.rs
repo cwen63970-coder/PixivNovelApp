@@ -12,6 +12,17 @@ fn now_hm_s() -> String {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0);
+    // Android/Linux 使用本地时区，与 Python logging 的 asctime 一致。
+    #[cfg(unix)]
+    {
+        let timestamp = secs as libc::time_t;
+        let mut tm = std::mem::MaybeUninit::<libc::tm>::uninit();
+        let ptr = unsafe { libc::localtime_r(&timestamp, tm.as_mut_ptr()) };
+        if !ptr.is_null() {
+            let tm = unsafe { tm.assume_init() };
+            return format!("{:02}:{:02}:{:02}", tm.tm_hour, tm.tm_min, tm.tm_sec);
+        }
+    }
     let h = (secs / 3600) % 24;
     let m = (secs / 60) % 60;
     let s = secs % 60;
@@ -21,12 +32,17 @@ fn now_hm_s() -> String {
 /// 开启本次运行的日志文件（清空重写，与 Python logging.FileHandler(mode="w") 一致）。
 pub fn start(path: &str) {
     let sink = SINK.get_or_init(|| Mutex::new(None));
-    let mut guard = sink.lock().unwrap();
+    let mut guard = sink.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     if path.is_empty() {
         *guard = None;
-    } else {
-        *guard = std::fs::File::create(path).ok();
+        return;
     }
+    if let Some(parent) = std::path::Path::new(path).parent() {
+        if !parent.as_os_str().is_empty() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+    }
+    *guard = std::fs::File::create(path).ok();
 }
 
 /// 写一行日志；未 start 时静默忽略。

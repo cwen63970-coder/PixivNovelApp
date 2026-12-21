@@ -66,6 +66,18 @@ fn err_json(message: &str) -> String {
     json!({"ok": false, "authError": false, "error": message}).to_string()
 }
 
+fn ensure_base(base: &Path) -> Result<(), String> {
+    std::fs::create_dir_all(base).map_err(|e| format!("创建输出目录失败：{e}"))
+}
+
+fn effective_log_path(base: &Path, log_path: &str, default_name: &str) -> String {
+    if log_path.trim().is_empty() {
+        base.join(default_name).to_string_lossy().to_string()
+    } else {
+        log_path.to_string()
+    }
+}
+
 fn to_json_string(value: &Value) -> String {
     serde_json::to_string(value).unwrap_or_else(|_| "{\"ok\":false,\"error\":\"json\"}".to_string())
 }
@@ -231,8 +243,10 @@ fn series_content_metadata(data: &Value) -> HashMap<String, Value> {
 
 pub fn fetch_series_chapters(url: &str, base_dir: &str, cookie: &str, log_path: &str) -> String {
     let base = Path::new(base_dir);
-    let _ = std::fs::create_dir_all(base);
-    crate::logging::start(log_path);
+    if let Err(error) = ensure_base(base) {
+        return err_json(&error);
+    }
+    crate::logging::start(&effective_log_path(base, log_path, "chapter-list.log"));
     crate::logging::info(&format!("开始获取系列章节列表: {url}"));
     let series_id = match parse_pixiv_series_id(url) {
         Ok(id) => id,
@@ -579,19 +593,20 @@ fn load_record_map(csv_file: &Path) -> HashMap<i64, String> {
     records
 }
 
-fn restore_original_chapter_numbers(standardized_dir: &Path, positions: &[i64]) {
+fn restore_original_chapter_numbers(
+    standardized_dir: &Path,
+    positions: &[i64],
+) -> Result<(), String> {
     static MARKER: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r"^第[一二三四五六七八九十百千万零〇0-9]+章[\s　]+(.+)$").unwrap()
     });
     static NUM: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^(\d{1,4})[\s　]").unwrap());
     let selected: HashSet<i64> = positions.iter().copied().collect();
     let mut names: Vec<String> = std::fs::read_dir(standardized_dir)
-        .map(|it| {
-            it.filter_map(|e| e.ok())
-                .filter_map(|e| e.file_name().into_string().ok())
-                .collect()
-        })
-        .unwrap_or_default();
+        .map_err(|e| format!("读取标准化目录失败：{e}"))?
+        .filter_map(|e| e.ok())
+        .filter_map(|e| e.file_name().into_string().ok())
+        .collect();
     names.sort();
     for name in names {
         if !name.to_lowercase().ends_with(".txt") || name.contains("番外") {
@@ -607,9 +622,8 @@ fn restore_original_chapter_numbers(standardized_dir: &Path, positions: &[i64]) 
             continue;
         }
         let path = standardized_dir.join(&name);
-        let Ok(content) = std::fs::read_to_string(&path) else {
-            continue;
-        };
+        let content = std::fs::read_to_string(&path)
+            .map_err(|e| format!("读取章节失败（{name}）：{e}"))?;
         let mut lines: Vec<String> = content.split('\n').map(str::to_string).collect();
         if lines.is_empty() {
             continue;
@@ -624,17 +638,21 @@ fn restore_original_chapter_numbers(standardized_dir: &Path, positions: &[i64]) 
         );
         if lines[0].trim() != display {
             lines[0] = display.clone();
-            let _ = std::fs::write(&path, lines.join("\n"));
+            std::fs::write(&path, lines.join("\n"))
+                .map_err(|e| format!("写入章节失败（{name}）：{e}"))?;
         }
         let new_name = build_chapter_filename(caps[1].as_ref(), &clean_filename(&display), ".txt");
         if new_name != name {
             let new_path = standardized_dir.join(&new_name);
             if new_path.exists() {
-                let _ = std::fs::remove_file(&new_path);
+                std::fs::remove_file(&new_path)
+                    .map_err(|e| format!("清理旧章节文件失败（{new_name}）：{e}"))?;
             }
-            let _ = std::fs::rename(&path, &new_path);
+            std::fs::rename(&path, &new_path)
+                .map_err(|e| format!("重命名章节失败（{new_name}）：{e}"))?;
         }
     }
+    Ok(())
 }
 
 fn download_selected_and_build(
@@ -693,10 +711,10 @@ fn download_selected_and_build(
             "word_count": series_info.word_count, "chapter_count": series_info.chapter_count,
             "tags": series_info.tags
         });
-        let _ = std::fs::write(
-            work_dir.join("collection_info.json"),
-            serde_json::to_string_pretty(&info_json).unwrap_or_default(),
-        );
+        let info_text = serde_json::to_string_pretty(&info_json)
+            .map_err(|e| format!("序列化合集信息失败：{e}"))?;
+        std::fs::write(work_dir.join("collection_info.json"), info_text)
+            .map_err(|e| format!("写入合集信息失败：{e}"))?;
     } else {
         scraper.update_series_catalog(&series_id, &series_info.title);
         scraper
@@ -824,7 +842,7 @@ fn download_selected_and_build(
     BatchTxtFileFormatter::new(&selected_src, &selected_std)
         .format_all_files()
         .map_err(|e| e.to_string())?;
-    restore_original_chapter_numbers(&selected_std, &positions);
+    restore_original_chapter_numbers(&selected_std, &positions)?;
     let info_path = selected_std.join("000 书籍信息.txt");
     let mut book_title = if info_path.is_file() {
         parse_book_info_file(&info_path)
@@ -894,8 +912,10 @@ pub fn run_quick(
     selection_json: &str,
 ) -> String {
     let base = Path::new(base_dir);
-    let _ = std::fs::create_dir_all(base);
-    crate::logging::start(log_path);
+    if let Err(error) = ensure_base(base) {
+        return err_json(&error);
+    }
+    crate::logging::start(&effective_log_path(base, log_path, "app.log"));
     crate::logging::info(&format!("开始处理: {url}"));
     if !selection_json.trim().is_empty() {
         let Some(selection) = parse_selection(selection_json) else {
@@ -951,8 +971,10 @@ fn value_string_field(value: &Value, key: &str) -> String {
 
 pub fn run_single(novel_target: &str, base_dir: &str, cookie: &str, log_path: &str) -> String {
     let base = Path::new(base_dir);
-    let _ = std::fs::create_dir_all(base);
-    crate::logging::start(log_path);
+    if let Err(error) = ensure_base(base) {
+        return err_json(&error);
+    }
+    crate::logging::start(&effective_log_path(base, log_path, "app.log"));
     crate::logging::info("开始处理单篇");
     let novel_id = match parse_pixiv_novel_id(novel_target) {
         Ok(id) => id,
@@ -1130,8 +1152,10 @@ fn download_avatar(
 
 pub fn check_cookie(cookie: &str, base_dir: &str, log_path: &str) -> String {
     let base = Path::new(base_dir);
-    let _ = std::fs::create_dir_all(base);
-    crate::logging::start(log_path);
+    if let Err(error) = ensure_base(base) {
+        return err_json(&error);
+    }
+    crate::logging::start(&effective_log_path(base, log_path, "cookie_check.log"));
     crate::logging::info("开始检测 Cookie");
     let scraper = PixivNovelScraper::new(cookie, base);
     let data = match scraper.request_json(
@@ -1389,26 +1413,118 @@ fn strip_chapter_markers(title: &str) -> String {
     strip_noise_suffix(&text)
 }
 
-fn lcs_ratio(a: &str, b: &str) -> f64 {
-    let x: Vec<char> = a.chars().collect();
-    let y: Vec<char> = b.chars().collect();
-    if x.is_empty() && y.is_empty() {
+/// Python `difflib.SequenceMatcher(None, a, b).ratio()` 的等价实现
+/// （含 b 长度 >= 200 时的 autojunk 行为），避免 LCS 比值偏宽松。
+fn sequence_matcher_ratio(a: &str, b: &str) -> f64 {
+    let a: Vec<char> = a.chars().collect();
+    let b: Vec<char> = b.chars().collect();
+    let total = a.len() + b.len();
+    if total == 0 {
         return 1.0;
     }
-    // 两行滚动数组，避免每次匹配分配 O(L²) 矩阵。
-    let mut prev = vec![0usize; y.len() + 1];
-    let mut curr = vec![0usize; y.len() + 1];
-    for &cx in &x {
-        for (j, &cy) in y.iter().enumerate() {
-            curr[j + 1] = if cx == cy {
-                prev[j] + 1
-            } else {
-                prev[j + 1].max(curr[j])
-            };
-        }
-        std::mem::swap(&mut prev, &mut curr);
+    let mut b2j: HashMap<char, Vec<usize>> = HashMap::new();
+    for (j, &ch) in b.iter().enumerate() {
+        b2j.entry(ch).or_default().push(j);
     }
-    (2.0 * prev[y.len()] as f64) / (x.len() + y.len()) as f64
+    if b.len() >= 200 {
+        let ntest = b.len() / 100 + 1;
+        let popular: Vec<char> = b2j
+            .iter()
+            .filter(|(_, indices)| indices.len() > ntest)
+            .map(|(&ch, _)| ch)
+            .collect();
+        for ch in popular {
+            b2j.remove(&ch);
+        }
+    }
+
+    fn find_longest_match(
+        a: &[char],
+        b: &[char],
+        b2j: &HashMap<char, Vec<usize>>,
+        alo: usize,
+        ahi: usize,
+        blo: usize,
+        bhi: usize,
+    ) -> (usize, usize, usize) {
+        let mut besti = alo;
+        let mut bestj = blo;
+        let mut bestsize = 0usize;
+        let mut j2len: HashMap<usize, usize> = HashMap::new();
+        for i in alo..ahi {
+            let mut newj2len: HashMap<usize, usize> = HashMap::new();
+            if let Some(js) = b2j.get(&a[i]) {
+                for &j in js {
+                    if j < blo {
+                        continue;
+                    }
+                    if j >= bhi {
+                        break;
+                    }
+                    let previous = if j == 0 {
+                        0
+                    } else {
+                        j2len.get(&(j - 1)).copied().unwrap_or(0)
+                    };
+                    let k = previous + 1;
+                    newj2len.insert(j, k);
+                    if k > bestsize {
+                        besti = i + 1 - k;
+                        bestj = j + 1 - k;
+                        bestsize = k;
+                    }
+                }
+            }
+            j2len = newj2len;
+        }
+        // 与 difflib 一致：popular 元素不在 b2j 中，但匹配块两端可以延伸经过它们。
+        while besti > alo && bestj > blo && a[besti - 1] == b[bestj - 1] {
+            besti -= 1;
+            bestj -= 1;
+            bestsize += 1;
+        }
+        while besti + bestsize < ahi
+            && bestj + bestsize < bhi
+            && a[besti + bestsize] == b[bestj + bestsize]
+        {
+            bestsize += 1;
+        }
+        (besti, bestj, bestsize)
+    }
+
+    let mut queue: Vec<(usize, usize, usize, usize)> = vec![(0, a.len(), 0, b.len())];
+    let mut blocks: Vec<(usize, usize, usize)> = Vec::new();
+    while let Some((alo, ahi, blo, bhi)) = queue.pop() {
+        let (i, j, k) = find_longest_match(&a, &b, &b2j, alo, ahi, blo, bhi);
+        if k > 0 {
+            blocks.push((i, j, k));
+            if alo < i && blo < j {
+                queue.push((alo, i, blo, j));
+            }
+            if i + k < ahi && j + k < bhi {
+                queue.push((i + k, ahi, j + k, bhi));
+            }
+        }
+    }
+    blocks.sort();
+    let mut matched = 0usize;
+    let (mut i1, mut j1, mut k1) = (0usize, 0usize, 0usize);
+    for (i2, j2, k2) in blocks {
+        if i1 + k1 == i2 && j1 + k1 == j2 {
+            k1 += k2;
+        } else {
+            if k1 > 0 {
+                matched += k1;
+            }
+            i1 = i2;
+            j1 = j2;
+            k1 = k2;
+        }
+    }
+    if k1 > 0 {
+        matched += k1;
+    }
+    2.0 * matched as f64 / total as f64
 }
 
 fn titles_match(book_title: &str, candidate_title: &str, seed_title: &str) -> bool {
@@ -1437,7 +1553,7 @@ fn titles_match(book_title: &str, candidate_title: &str, seed_title: &str) -> bo
     if seed.is_empty() || candidate.is_empty() {
         return false;
     }
-    lcs_ratio(&seed, &candidate) >= 0.35
+    sequence_matcher_ratio(&seed, &candidate) >= 0.35
 }
 
 fn collection_key(author_id: &str, book_title: &str) -> String {
@@ -1486,8 +1602,10 @@ pub fn fetch_collection_chapters(
     log_path: &str,
 ) -> String {
     let base = Path::new(base_dir);
-    let _ = std::fs::create_dir_all(base);
-    crate::logging::start(log_path);
+    if let Err(error) = ensure_base(base) {
+        return err_json(&error);
+    }
+    crate::logging::start(&effective_log_path(base, log_path, "chapter-list.log"));
     crate::logging::info(&format!("开始自动发现合集: {url}"));
     let novel_id = match parse_pixiv_novel_id(url) {
         Ok(id) => id,
@@ -1822,8 +1940,10 @@ pub fn run_collection(
     log_path: &str,
 ) -> String {
     let base = Path::new(base_dir);
-    let _ = std::fs::create_dir_all(base);
-    crate::logging::start(log_path);
+    if let Err(error) = ensure_base(base) {
+        return err_json(&error);
+    }
+    crate::logging::start(&effective_log_path(base, log_path, "app.log"));
     crate::logging::info("开始合集成书");
     let Some(selection) = parse_selection(selection_json) else {
         return err_json("请先查找同系列并勾选要下载的篇目");
@@ -1861,6 +1981,36 @@ mod tests {
         assert_eq!(clean_author_book_title("小绿茶 第12章"), "小绿茶");
         assert_eq!(clean_author_book_title("小绿茶 第十二章 副标题"), "小绿茶");
     }
+
+    #[test]
+    fn sequence_matcher_matches_python_ratios() {
+        let approx = |a: &str, b: &str, expected: f64| {
+            let got = sequence_matcher_ratio(a, b);
+            assert!(
+                (got - expected).abs() < 1e-5,
+                "{a:?} vs {b:?}: got {got}, expected {expected}"
+            );
+        };
+        approx("abcdef", "abcef", 0.909091);
+        approx("测试书标题", "测试书标题副标题", 0.769231);
+        approx("一二三四五六七八九十", "一三五六八十", 0.75);
+        approx("ReZero", "Re:Zero", 0.923077);
+        // >= 200 字符触发 autojunk；与 Python SequenceMatcher 结果一致
+        let long_a = "甲乙丙丁戊己庚辛壬癸".repeat(21);
+        let mut chars_b: Vec<char> = long_a.chars().collect();
+        chars_b[100] = '子';
+        let long_b: String = chars_b.into_iter().collect();
+        approx(&long_a, &long_b, 0.476190);
+        approx(&long_a, &long_a, 1.0);
+        approx(&long_a, &"子丑寅卯".repeat(52), 0.0);
+    }
+
+    #[test]
+    fn upload_date_sorting() {
+        assert!(parse_upload_date_key("2023-05-01T00:00:00+09:00").unwrap()
+            < parse_upload_date_key("2023-05-02 00:00:00").unwrap());
+        assert!(parse_upload_date_key("").is_none());
+    }
 }
 
 #[cfg(test)]
@@ -1896,8 +2046,10 @@ mod logging_and_error_tests {
 
 pub fn fetch_author_novels(url: &str, base_dir: &str, cookie: &str, log_path: &str) -> String {
     let base = Path::new(base_dir);
-    let _ = std::fs::create_dir_all(base);
-    crate::logging::start(log_path);
+    if let Err(error) = ensure_base(base) {
+        return err_json(&error);
+    }
+    crate::logging::start(&effective_log_path(base, log_path, "chapter-list.log"));
     crate::logging::info(&format!("开始按作者汇集: {url}"));
     let novel_id = match parse_pixiv_novel_id(url) {
         Ok(id) => id,
@@ -2097,9 +2249,9 @@ pub fn fetch_author_novels(url: &str, base_dir: &str, cookie: &str, log_path: &s
     }
     // 按 uploadDate 升序（发布时间顺序），相同时按 id 数字升序
     items.sort_by(|a, b| {
-        let ad = a["uploadDate"].as_str().unwrap_or("");
-        let bd = b["uploadDate"].as_str().unwrap_or("");
-        ad.cmp(bd).then_with(|| {
+        let ad = parse_upload_date_key(a["uploadDate"].as_str().unwrap_or(""));
+        let bd = parse_upload_date_key(b["uploadDate"].as_str().unwrap_or(""));
+        (ad.is_none(), ad).cmp(&(bd.is_none(), bd)).then_with(|| {
             let ai = a["id"]
                 .as_str()
                 .and_then(|s| s.parse::<u64>().ok())
@@ -2153,6 +2305,29 @@ pub fn fetch_author_novels(url: &str, base_dir: &str, cookie: &str, log_path: &s
         "ok": true, "collectionKey": collection_key, "title": book_title,
         "author": author, "total": chapters.len(), "chapters": chapters, "warnings": warnings
     }))
+}
+
+fn parse_upload_date_key(value: &str) -> Option<(i64, i64, i64, i64, i64, i64)> {
+    static DATE_RE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(
+            r"^([0-9]{4})-([0-9]{2})-([0-9]{2})(?:[T ]([0-9]{2}):([0-9]{2})(?::([0-9]{2}))?)?",
+        )
+        .unwrap()
+    });
+    let caps = DATE_RE.captures(value.trim())?;
+    let number = |index: usize| {
+        caps.get(index)
+            .and_then(|m| m.as_str().parse::<i64>().ok())
+            .unwrap_or(0)
+    };
+    Some((
+        number(1),
+        number(2),
+        number(3),
+        number(4),
+        number(5),
+        number(6),
+    ))
 }
 
 fn clean_author_book_title(prefix: &str) -> String {

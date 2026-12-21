@@ -119,8 +119,17 @@ impl EpubBuilder {
             .collect()
     }
 
-    fn resolve_chapter_title(&self, path: &Path, fname_title: &str) -> (String, bool) {
-        let content = std::fs::read_to_string(path).unwrap_or_default();
+    fn resolve_chapter_title(&self, path: &Path, fname_title: &str) -> Option<(String, bool)> {
+        let content = match std::fs::read_to_string(path) {
+            Ok(content) => content,
+            Err(error) => {
+                crate::logging::info(&format!(
+                    "读取章节失败（{}）：{error}",
+                    path.display()
+                ));
+                return None;
+            }
+        };
         let first = content
             .lines()
             .map(str::trim)
@@ -128,7 +137,7 @@ impl EpubBuilder {
             .map(str::to_string);
         if let Some(first) = &first {
             if parse_chapter_marker(first).is_some() {
-                return (first.clone(), true);
+                return Some((first.clone(), true));
             }
             if fname_title.ends_with('…') {
                 let base = fname_title
@@ -136,11 +145,11 @@ impl EpubBuilder {
                     .unwrap_or(fname_title)
                     .trim_end();
                 if first.starts_with(base) {
-                    return (first.clone(), true);
+                    return Some((first.clone(), true));
                 }
             }
         }
-        (fname_title.to_string(), false)
+        Some((fname_title.to_string(), false))
     }
 
     fn find_illustration_dirs(&self) -> Vec<PathBuf> {
@@ -370,8 +379,17 @@ impl EpubBuilder {
         mut skip_first: bool,
         chapter_key: Option<&str>,
         illu_map: &IllustrationMap,
-    ) -> String {
-        let content = std::fs::read_to_string(path).unwrap_or_default();
+    ) -> Option<String> {
+        let content = match std::fs::read_to_string(path) {
+            Ok(content) => content,
+            Err(error) => {
+                crate::logging::info(&format!(
+                    "读取章节失败（{}）：{error}",
+                    path.display()
+                ));
+                return None;
+            }
+        };
         let mut paras: Vec<String> = Vec::new();
         for line in content.lines() {
             let stripped = line.trim();
@@ -405,7 +423,7 @@ impl EpubBuilder {
                 }
             }
         }
-        paras.join("\n")
+        Some(paras.join("\n"))
     }
 
     fn load_volumes(&self) -> Option<Vec<Volume>> {
@@ -498,7 +516,16 @@ impl EpubBuilder {
             if !file.is_file() {
                 return None;
             }
-            parse_illustrations_file(file, None, None).unwrap_or_default()
+            match parse_illustrations_file(file, None, None) {
+                Ok(map) => map,
+                Err(error) => {
+                    crate::logging::info(&format!(
+                        "解析插图信息失败（{}）：{error}",
+                        file.display()
+                    ));
+                    return None;
+                }
+            }
         } else {
             IllustrationMap::new()
         };
@@ -577,7 +604,8 @@ impl EpubBuilder {
                 _ => {
                     let path = spine_items[index].path.clone()?;
                     let title0 = spine_items[index].title.clone();
-                    let (resolved_title, skip_first) = self.resolve_chapter_title(&path, &title0);
+                    let (resolved_title, skip_first) =
+                        self.resolve_chapter_title(&path, &title0)?;
                     let key = spine_items[index].key.clone();
                     let body = self.chapter_body(
                         &path,
@@ -585,7 +613,7 @@ impl EpubBuilder {
                         skip_first,
                         key.as_deref(),
                         &illu_map,
-                    );
+                    )?;
                     let title_html = build_chapter_title_html(&resolved_title, &self.title_style);
                     let page = fill_template(
                         templates::CHAPTER_TEMPLATE,

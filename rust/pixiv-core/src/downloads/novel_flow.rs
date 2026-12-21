@@ -35,6 +35,14 @@ pub fn fetch_and_save_novel(
             .unwrap_or("novel api error")
             .to_string());
     }
+    if data
+        .get("body")
+        .and_then(|body| body.get("content"))
+        .and_then(Value::as_str)
+        .is_none()
+    {
+        return Err("novel api response missing body.content".to_string());
+    }
     let novel = parse_novel_payload(&data);
     let mut content = localize_embedded_images(
         &novel.content,
