@@ -11,7 +11,7 @@ use crate::downloads::novel::{
     localize_embedded_images, localize_referenced_images, parse_novel_payload, save_series_cover,
 };
 use crate::downloads::parsing::{
-    clean_filename, parse_chapter_selection, parse_pixiv_novel_id, parse_pixiv_series_id,
+    clean_filename, is_truthy, parse_chapter_selection, parse_pixiv_novel_id, parse_pixiv_series_id,
 };
 use crate::downloads::paths::{
     build_chapters_dir, build_cover_file, build_images_dir, build_metadata_file,
@@ -39,6 +39,8 @@ pub struct PixivNovelScraper {
     pub chapter_delay: f64,
     pub headers: Vec<(String, String)>,
     pub http: Box<dyn HttpGet>,
+    /// 并发下载时保存首个失败原因（含 HTTP 状态码），供桥接层做错误分类。
+    pub last_error: std::sync::Mutex<Option<String>>,
 }
 
 impl PixivNovelScraper {
@@ -58,7 +60,32 @@ impl PixivNovelScraper {
             chapter_delay: 1.5,
             headers: crate::downloads::config::build_request_headers(cookie),
             http: Box::new(UreqGet),
+            last_error: std::sync::Mutex::new(None),
         }
+    }
+
+    pub fn record_error(&self, message: impl Into<String>) {
+        let message = message.into();
+        crate::logging::info(&format!("下载错误：{message}"));
+        if let Ok(mut guard) = self.last_error.lock() {
+            if guard.is_none() {
+                *guard = Some(message);
+            }
+        }
+    }
+
+    pub fn last_error(&self) -> Option<String> {
+        self.last_error
+            .lock()
+            .ok()
+            .and_then(|guard| guard.clone())
+    }
+
+    pub fn take_last_error(&self) -> Option<String> {
+        self.last_error
+            .lock()
+            .ok()
+            .and_then(|mut guard| guard.take())
     }
 
     pub fn with_http(mut self, http: Box<dyn HttpGet>) -> Self {
@@ -150,9 +177,13 @@ impl PixivNovelScraper {
         write_series_catalog(&self.build_series_catalog_file(), series_id, series_title);
     }
 
-    pub fn save_series_info_txt(&self, series_id: &str, series_info: &SeriesMetadata) {
+    pub fn save_series_info_txt(
+        &self,
+        series_id: &str,
+        series_info: &SeriesMetadata,
+    ) -> std::io::Result<()> {
         let file = self.build_series_info_file(series_id);
-        let _ = std::fs::write(file, render_series_info(series_id, series_info));
+        std::fs::write(file, render_series_info(series_id, series_info))
     }
 
     pub fn sum_word_count_from_metadata(&self, metadata_file: &Path) -> i64 {
@@ -170,6 +201,7 @@ impl PixivNovelScraper {
         force: bool,
     ) -> bool {
         let Ok(novel_id) = parse_pixiv_novel_id(novel_id) else {
+            self.record_error(format!("无效的小说 ID：{novel_id}"));
             return false;
         };
         let output_folder = output_folder
@@ -205,9 +237,19 @@ impl PixivNovelScraper {
             "novel metadata request",
         ) {
             Ok(data) => data,
-            Err(_) => return false,
+            Err(error) => {
+                self.record_error(format!("第{chapter_num}章（novel {novel_id}）：{error}"));
+                return false;
+            }
         };
-        if data.get("error").and_then(Value::as_bool).unwrap_or(false) {
+        if data.get("error").map(is_truthy).unwrap_or(false) {
+            let message = data
+                .get("message")
+                .and_then(Value::as_str)
+                .unwrap_or("novel api error");
+            self.record_error(format!(
+                "第{chapter_num}章（novel {novel_id}）：{message}"
+            ));
             return false;
         }
         let novel = parse_novel_payload(&data);
@@ -231,7 +273,11 @@ impl PixivNovelScraper {
             &safe_title,
             ".txt",
         ));
-        if std::fs::write(&filepath, content).is_err() {
+        if let Err(error) = std::fs::write(&filepath, content) {
+            self.record_error(format!(
+                "第{chapter_num}章写入失败（{}）：{error}",
+                filepath.display()
+            ));
             return false;
         }
         crate::logging::info(&format!("章节保存成功: {}", filepath.display()));
@@ -265,6 +311,7 @@ impl PixivNovelScraper {
         workers: usize,
     ) -> bool {
         let Ok(series_id) = parse_pixiv_series_id(series_id) else {
+            self.record_error(format!("无效的系列 ID：{series_id}"));
             return false;
         };
         let output_folder = self.build_series_output_dir(&series_id);
@@ -286,7 +333,10 @@ impl PixivNovelScraper {
             30,
         ) {
             Ok(c) => c,
-            Err(_) => return false,
+            Err(error) => {
+                self.record_error(format!("获取系列目录失败：{error}"));
+                return false;
+            }
         };
         let chapter_ids = catalog.chapter_ids;
         let chapter_word_count = catalog.word_count;
@@ -297,11 +347,15 @@ impl PixivNovelScraper {
             "Series resolved successfully. Total chapters found: {total_chapters}."
         ));
         if total_chapters == 0 {
+            self.record_error("系列没有章节");
             return false;
         }
         let selected_positions = match parse_chapter_selection(chapter_selection, total_chapters) {
             Ok(p) => p,
-            Err(_) => return false,
+            Err(error) => {
+                self.record_error(error);
+                return false;
+            }
         };
         let selected_chapter_ids: Vec<String> = selected_positions
             .iter()
@@ -312,7 +366,9 @@ impl PixivNovelScraper {
         series_info.word_count = chapter_word_count;
         series_info.chapter_count = total_chapters;
         self.update_series_catalog(&series_id, &series_info.title);
-        self.save_series_info_txt(&series_id, &series_info);
+        if let Err(error) = self.save_series_info_txt(&series_id, &series_info) {
+            crate::logging::info(&format!("写入系列信息失败：{error}"));
+        }
 
         let use_original = !chapter_selection.trim().is_empty();
         let tasks = build_series_tasks(
@@ -350,7 +406,9 @@ impl PixivNovelScraper {
         let real_word_count = self.sum_word_count_from_metadata(&metadata_file);
         if real_word_count > 0 && real_word_count != chapter_word_count {
             series_info.word_count = real_word_count;
-            self.save_series_info_txt(&series_id, &series_info);
+            if let Err(error) = self.save_series_info_txt(&series_id, &series_info) {
+                crate::logging::info(&format!("写入系列信息失败：{error}"));
+            }
         }
         true
     }
@@ -359,6 +417,20 @@ impl PixivNovelScraper {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::downloads::http::HttpError;
+
+    struct FakeHttp(u16);
+
+    impl HttpGet for FakeHttp {
+        fn get(
+            &self,
+            _url: &str,
+            _headers: &[(String, String)],
+            _timeout_secs: u64,
+        ) -> Result<Vec<u8>, HttpError> {
+            Err(HttpError::Http(self.0))
+        }
+    }
 
     #[test]
     fn scraper_dirs_and_http_clean() {
@@ -372,5 +444,19 @@ mod tests {
             crate::downloads::paths::normalize_chapter_number("7"),
             "007"
         );
+    }
+
+    #[test]
+    fn download_failure_keeps_http_status() {
+        let dir = std::env::temp_dir().join(format!(
+            "pixiv-core-scraper-http-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let scraper =
+            PixivNovelScraper::new("PHPSESSID=x", &dir).with_http(Box::new(FakeHttp(403)));
+        assert!(!scraper.download_novel("12345", "001", Some(&dir), None, None, None, false));
+        let error = scraper.take_last_error().expect("error should be recorded");
+        assert!(error.contains("HTTP status 403"), "{error}");
     }
 }

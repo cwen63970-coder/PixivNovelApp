@@ -143,14 +143,19 @@ pub fn format_update_date(update_time: &str) -> String {
         return "未知日期".to_string();
     }
     static DATE_RE: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"^(\d{4})-(\d{1,2})-(\d{1,2})").unwrap());
+        LazyLock::new(|| Regex::new(r"^([0-9]{4})-([0-9]{1,2})-([0-9]{1,2})").unwrap());
     match DATE_RE.captures(update_time) {
-        Some(caps) => format!(
-            "{}年{}月{}日",
-            caps.get(1).unwrap().as_str().parse::<u32>().unwrap(),
-            caps.get(2).unwrap().as_str().parse::<u32>().unwrap(),
-            caps.get(3).unwrap().as_str().parse::<u32>().unwrap()
-        ),
+        Some(caps) => {
+            let year = caps.get(1).and_then(|m| m.as_str().parse::<u32>().ok());
+            let month = caps.get(2).and_then(|m| m.as_str().parse::<u32>().ok());
+            let day = caps.get(3).and_then(|m| m.as_str().parse::<u32>().ok());
+            match (year, month, day) {
+                (Some(year), Some(month), Some(day)) => {
+                    format!("{year}年{month}月{day}日")
+                }
+                _ => update_time.chars().take(10).collect(),
+            }
+        }
         None => update_time.chars().take(10).collect(),
     }
 }
@@ -322,6 +327,8 @@ mod tests {
     fn dates_and_words() {
         assert_eq!(format_update_date("2024-01-02T03:04"), "2024年1月2日");
         assert_eq!(format_update_date(""), "未知日期");
+        // 全角数字日期不能 panic，回退为截断字符串
+        assert_eq!(format_update_date("２０２４-０１-０２"), "２０２４-０１-０２");
         assert_eq!(format_word_count(12345.0), "1.2万字");
     }
 

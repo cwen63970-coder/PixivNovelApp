@@ -159,13 +159,17 @@ impl BookInfoGenerator {
                 } else {
                     &info.description
                 };
-                TEXT_BOOK_INFO_TEMPLATE
-                    .replace("{title}", title)
-                    .replace("{author}", author)
-                    .replace("{platform}", &info.platform)
-                    .replace("{status}", &status)
-                    .replace("{word_count}", &format_word_count(info.word_count as f64))
-                    .replace("{description}", description)
+                crate::epub::fill_template(
+                    TEXT_BOOK_INFO_TEMPLATE,
+                    &[
+                        ("{title}", title),
+                        ("{author}", author),
+                        ("{platform}", &info.platform),
+                        ("{status}", &status),
+                        ("{word_count}", &format_word_count(info.word_count as f64)),
+                        ("{description}", description),
+                    ],
+                )
             }
         };
         let output_path = output_dir.join("000 书籍信息.txt");

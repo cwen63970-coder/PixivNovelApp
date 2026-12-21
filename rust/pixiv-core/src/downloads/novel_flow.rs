@@ -6,7 +6,7 @@ use crate::downloads::endpoints::novel_detail_url;
 use crate::downloads::novel::{
     localize_embedded_images, localize_referenced_images, parse_novel_payload,
 };
-use crate::downloads::parsing::clean_filename;
+use crate::downloads::parsing::{clean_filename, is_truthy};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 
@@ -28,7 +28,7 @@ pub fn fetch_and_save_novel(
     download_image: &mut dyn FnMut(&str, &Path) -> bool,
 ) -> Result<DownloadedNovel, String> {
     let data = request_json(&novel_detail_url(novel_id), 25, "novel metadata request")?;
-    if data.get("error").and_then(Value::as_bool).unwrap_or(false) {
+    if data.get("error").map(is_truthy).unwrap_or(false) {
         return Err(data
             .get("message")
             .and_then(Value::as_str)

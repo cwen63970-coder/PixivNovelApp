@@ -1,7 +1,7 @@
 //! 单章小说响应与封面、正文插图的解析和本地化。
 //! 对拍 `pixiv_novel_toolkit/downloads/novel.py`。
 
-use crate::downloads::parsing::clean_html;
+use crate::downloads::parsing::{clean_html, is_truthy};
 use crate::downloads::paths::build_cover_file;
 use regex::Regex;
 use serde_json::Value;
@@ -179,10 +179,7 @@ pub fn localize_referenced_images(
                 continue;
             }
         };
-        let is_error = response
-            .get("error")
-            .and_then(Value::as_bool)
-            .unwrap_or(false);
+        let is_error = response.get("error").map(is_truthy).unwrap_or(false);
         if !is_error {
             if let Some(image_url) = response
                 .get("body")

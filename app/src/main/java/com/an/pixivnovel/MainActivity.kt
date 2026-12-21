@@ -65,6 +65,7 @@ class MainActivity : Activity() {
     internal var normalizingUrl = false
 
     internal lateinit var fetchChaptersButton: Button
+    internal lateinit var authorModeButton: TextView
     internal lateinit var chapterPanel: LinearLayout
     internal lateinit var chapterHeaderView: TextView
     internal lateinit var chapterToggleView: TextView

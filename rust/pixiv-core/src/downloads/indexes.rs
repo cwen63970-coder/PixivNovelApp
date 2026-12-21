@@ -4,6 +4,40 @@
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{LazyLock, Mutex};
+
+/// 多 worker 并发下载时保护 records.csv / metadata.json / summary.txt 的
+/// 读-改-写，避免互相覆盖（对应 Python scraper.py 的 _index_lock）。
+static INDEX_LOCK: LazyLock<Mutex<()>> = LazyLock::new(|| Mutex::new(()));
+static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+
+fn lock_indexes() -> std::sync::MutexGuard<'static, ()> {
+    INDEX_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// 先写同目录临时文件再 rename，读方不会看到被截断的半截文件。
+fn write_atomic(path: &Path, bytes: &[u8]) {
+    let parent = match path.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => parent,
+        _ => {
+            let _ = std::fs::write(path, bytes);
+            return;
+        }
+    };
+    let _ = std::fs::create_dir_all(parent);
+    let stem = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("index");
+    let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp = parent.join(format!(".{stem}.tmp-{}-{seq}", std::process::id()));
+    if std::fs::write(&tmp, bytes).is_ok() {
+        if std::fs::rename(&tmp, path).is_err() {
+            let _ = std::fs::remove_file(&tmp);
+        }
+    }
+}
 
 fn read_csv_rows(path: &Path) -> Vec<Vec<String>> {
     let Ok(mut reader) = csv::ReaderBuilder::new().has_headers(false).from_path(path) else {
@@ -29,6 +63,7 @@ pub fn load_record_rows(csv_file: &Path) -> Vec<Vec<String>> {
 
 /// 写入章节号到小说 ID 的映射，并按数字章节号排序。
 pub fn save_chapter_record(chapter_num: i64, novel_id: &str, csv_file: &Path) {
+    let _guard = lock_indexes();
     let mut records: HashMap<i64, String> = HashMap::new();
     for row in read_csv_rows(csv_file) {
         if row.len() == 2 {
@@ -40,12 +75,15 @@ pub fn save_chapter_record(chapter_num: i64, novel_id: &str, csv_file: &Path) {
     records.insert(chapter_num, novel_id.trim().to_string());
     let mut numbers: Vec<i64> = records.keys().copied().collect();
     numbers.sort();
-    if let Ok(mut writer) = csv::WriterBuilder::new().from_path(csv_file) {
+    let mut buf: Vec<u8> = Vec::new();
+    {
+        let mut writer = csv::WriterBuilder::new().from_writer(&mut buf);
         for num in numbers {
             let _ = writer.write_record([format!("{num:03}"), records[&num].clone()]);
         }
         let _ = writer.flush();
     }
+    write_atomic(csv_file, &buf);
 }
 
 /// 更新单章 metadata 记录，同时保留同文件中的已有章节。
@@ -57,6 +95,7 @@ pub fn save_metadata_record(
     description: &str,
     metadata_file: &Path,
 ) {
+    let _guard = lock_indexes();
     let mut records: serde_json::Map<String, Value> = if metadata_file.exists() {
         std::fs::read_to_string(metadata_file)
             .ok()
@@ -76,7 +115,7 @@ pub fn save_metadata_record(
         }),
     );
     if let Ok(text) = serde_json::to_string_pretty(&Value::Object(records)) {
-        let _ = std::fs::write(metadata_file, text);
+        write_atomic(metadata_file, text.as_bytes());
     }
 }
 
@@ -90,6 +129,7 @@ fn value_to_text(value: &Value) -> String {
 
 /// 从 metadata 真值源重新生成按章节号排序的可读摘要。
 pub fn regenerate_summary(metadata_file: &Path, summary_file: &Path) {
+    let _guard = lock_indexes();
     if !metadata_file.exists() {
         return;
     }
@@ -114,7 +154,7 @@ pub fn regenerate_summary(metadata_file: &Path, summary_file: &Path) {
             data.get("desc").map(value_to_text).unwrap_or_default(),
         ));
     }
-    let _ = std::fs::write(summary_file, out);
+    write_atomic(summary_file, out.as_bytes());
 }
 
 /// 累加 metadata 中有效的单章 word_count，读取失败时返回 0。
@@ -141,6 +181,7 @@ pub fn sum_word_count_from_metadata(metadata_file: &Path) -> i64 {
 
 /// 更新系列 ID 与名称对照表，并保持可预测的 ID 排序。
 pub fn update_series_catalog(csv_file: &Path, series_id: &str, series_title: &str) {
+    let _guard = lock_indexes();
     let mut records: HashMap<String, String> = HashMap::new();
     for row in read_csv_rows(csv_file) {
         if row.len() >= 2 {
@@ -156,12 +197,15 @@ pub fn update_series_catalog(csv_file: &Path, series_id: &str, series_title: &st
         (Ok(x), Ok(y)) => x.cmp(&y),
         _ => a.cmp(b),
     });
-    if let Ok(mut writer) = csv::WriterBuilder::new().from_path(csv_file) {
+    let mut buf: Vec<u8> = Vec::new();
+    {
+        let mut writer = csv::WriterBuilder::new().from_writer(&mut buf);
         for key in keys {
             let _ = writer.write_record([key.as_str(), records[&key].as_str()]);
         }
         let _ = writer.flush();
     }
+    write_atomic(csv_file, &buf);
 }
 
 #[cfg(test)]
@@ -184,6 +228,30 @@ mod tests {
                 vec!["002".to_string(), "200".to_string()]
             ]
         );
+    }
+
+    #[test]
+    fn concurrent_chapter_records_are_not_lost() {
+        let dir = std::env::temp_dir().join(format!(
+            "pixiv-core-indexes-conc-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let csv = dir.join("series_conc_records.csv");
+        let handles: Vec<_> = (1..=16)
+            .map(|i| {
+                let csv = csv.clone();
+                std::thread::spawn(move || {
+                    save_chapter_record(i, &(1000 + i).to_string(), &csv);
+                })
+            })
+            .collect();
+        for handle in handles {
+            handle.join().unwrap();
+        }
+        let rows = load_record_rows(&csv);
+        assert_eq!(rows.len(), 16, "concurrent writes lost rows: {rows:?}");
     }
 
     #[test]

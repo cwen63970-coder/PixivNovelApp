@@ -90,6 +90,8 @@ pub fn plan_spine(
                     fname: format!("vol_{index}.xhtml"),
                     id: format!("vol_{index}"),
                     title: valid_volumes[index - 1].0.clone(),
+                    // 目录渲染用 vol 字段把章节归到卷下；缺了它多卷 TOC 会摊平。
+                    vol: Some(index),
                     ..Default::default()
                 });
             }
@@ -149,6 +151,7 @@ mod tests {
         let (items, map) = plan_spine(&chapters, &volumes, None, None);
         assert_eq!(items[0].kind, "vol");
         assert_eq!(items[0].fname, "vol_1.xhtml");
+        assert_eq!(items[0].vol, Some(1));
         assert_eq!(items[1].kind, "chap");
         assert_eq!(items[1].fname, "chap_001.xhtml");
         assert_eq!(items[1].vol, Some(1));

@@ -23,3 +23,24 @@ pub fn html_escape(text: &str) -> String {
     }
     out
 }
+
+/// 单次扫描替换模板占位符：插入值里若含 `{body}` 等文本不会被二次展开。
+pub fn fill_template(template: &str, values: &[(&str, &str)]) -> String {
+    let mut out = String::with_capacity(template.len());
+    let mut rest = template;
+    'outer: while let Some(pos) = rest.find('{') {
+        out.push_str(&rest[..pos]);
+        let after = &rest[pos..];
+        for (key, value) in values {
+            if after.starts_with(key) {
+                out.push_str(value);
+                rest = &after[key.len()..];
+                continue 'outer;
+            }
+        }
+        out.push('{');
+        rest = &after[1..];
+    }
+    out.push_str(rest);
+    out
+}

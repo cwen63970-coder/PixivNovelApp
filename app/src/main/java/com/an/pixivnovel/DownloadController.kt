@@ -150,6 +150,7 @@ internal fun MainActivity.setDownloadBusy(busy: Boolean) {
     checkCookieButton.isEnabled = !busy && !checkingCookie
     if (chapterSectionBuilt) {
         fetchChaptersButton.isEnabled = !busy && !fetchingChapters
+        authorModeButton.isEnabled = !busy
         chapterListView.isEnabled = !busy
         for (index in 0 until chapterActionRow.childCount) {
             chapterActionRow.getChildAt(index).isEnabled = !busy

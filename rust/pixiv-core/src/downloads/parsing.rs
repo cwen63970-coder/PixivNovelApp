@@ -182,9 +182,16 @@ pub fn parse_chapter_selection(
     let caps = SELECTION_RE
         .captures(text)
         .ok_or_else(|| "Invalid chapter selection format. Use '11' or '11-21'.".to_string())?;
-    let start: i64 = caps.get(1).unwrap().as_str().parse().unwrap();
+    let range_error = || "Chapter selection is out of range.".to_string();
+    let start: i64 = caps
+        .get(1)
+        .and_then(|m| m.as_str().parse::<i64>().ok())
+        .ok_or_else(range_error)?;
     let end: i64 = match caps.get(2) {
-        Some(m) => m.as_str().parse().unwrap(),
+        Some(m) => m
+            .as_str()
+            .parse::<i64>()
+            .map_err(|_| range_error())?,
         None => start,
     };
     if start > end {
@@ -217,6 +224,9 @@ mod tests {
         assert_eq!(parse_chapter_selection("2-2", 3).unwrap(), vec![2]);
         assert!(parse_chapter_selection("0-2", 3).is_err());
         assert!(parse_chapter_selection("abc", 3).is_err());
+        // 超长数字必须返回错误而不是 panic
+        assert!(parse_chapter_selection("999999999999999999999999", 3).is_err());
+        assert!(parse_chapter_selection("1-999999999999999999999999", 3).is_err());
     }
 
     #[test]

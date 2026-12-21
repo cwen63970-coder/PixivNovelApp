@@ -6,6 +6,7 @@ use crate::downloads::series::{
     collect_series_page, extract_series_contents, merge_series_page_metadata, next_series_cursor,
     SeriesMetadata,
 };
+use crate::downloads::parsing::is_truthy;
 use serde_json::Value;
 
 #[derive(Debug, Clone)]
@@ -24,7 +25,7 @@ pub fn fetch_series_overview(
         25,
         "series overview request",
     )?;
-    if data.get("error").and_then(Value::as_bool).unwrap_or(false) {
+    if data.get("error").map(is_truthy).unwrap_or(false) {
         return Err(data
             .get("message")
             .and_then(Value::as_str)
@@ -48,7 +49,7 @@ pub fn fetch_series_catalog(
     loop {
         let api_url = series_content_url(series_id, page_limit, last_order);
         let data = request_json(&api_url, 25, "series metadata request")?;
-        if data.get("error").and_then(Value::as_bool).unwrap_or(false) {
+        if data.get("error").map(is_truthy).unwrap_or(false) {
             return Err(data
                 .get("message")
                 .and_then(Value::as_str)

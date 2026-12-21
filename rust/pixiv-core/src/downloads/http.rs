@@ -45,7 +45,15 @@ impl HttpGet for UreqGet {
         headers: &[(String, String)],
         timeout_secs: u64,
     ) -> Result<Vec<u8>, HttpError> {
-        let mut request = ureq::get(url).timeout(Duration::from_secs(timeout_secs));
+        // 与 requests 的 timeout=N 对齐：连接超时 + 单次读超时，
+        // 而不是给整个响应体设置总截止时间（慢速大文件会被误杀）。
+        let timeout = Duration::from_secs(timeout_secs.max(1));
+        let agent = ureq::AgentBuilder::new()
+            .timeout_connect(timeout)
+            .timeout_read(timeout)
+            .timeout_write(timeout)
+            .build();
+        let mut request = agent.get(url);
         for (key, value) in headers {
             request = request.set(key, value);
         }

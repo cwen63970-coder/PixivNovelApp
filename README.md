@@ -10,6 +10,7 @@
   - **单篇**：`https://www.pixiv.net/novel/show.php?id=<小说ID>`，也支持纯数字 ID
   - **合集**：粘贴任意一章单篇链接，按作者与标题自动发现未建 Pixiv 系列的同系列散篇；
     识别结果需要人工核对后再下载。
+  - 合集模式下还可点「按作者全部小说」，把该作者的全部小说按发布时间排成一本合集。
 - 支持粘贴 Pixiv 分享文案（如 `书名 | 作者 #pixiv https://www.pixiv.net/novel/series/16739897`），
   自动提取链接并切换模式；也支持浏览器深链打开。
 - 系列章节列表：全选、反选、只选未下载、非连续勾选；选章成书使用独立暂存目录，
@@ -25,8 +26,8 @@
 
 - UI：Kotlin + 原生 View，单页。
 - 核心：Rust 版 `rust/pixiv-core`（`pixiv-core` + `pixiv-bridge` JNI），替代原 Chaquopy/Python。
-  6 个入口：`run_quick`、`run_single`、`run_collection`、`check_cookie`、
-  `fetch_series_chapters`、`fetch_collection_chapters`。
+  7 个入口：`run_quick`、`run_single`、`run_collection`、`check_cookie`、
+  `fetch_series_chapters`、`fetch_collection_chapters`、`fetch_author_novels`。
 - 桥接：`app/src/main/java/com/an/pixivnovel/RustBridge.kt` → `pixiv-bridge` cdylib
   （`libpixiv_bridge.so`，arm64-v8a）。
 - 原 Python 实现 `app/src/main/python/` 已删除（重写后不再保留）。
@@ -47,14 +48,23 @@
 
 ## 构建
 
-把 `JAVA_HOME` 指向 JDK 17 后运行：
+需要 Rust stable、`aarch64-linux-android` target、`cargo-ndk` 和 Android NDK 27.2.12479018。
+Gradle 不会自动编译 Rust，先产出 JNI 库再打 APK：
 
 ```powershell
+rustup target add aarch64-linux-android
+cargo install cargo-ndk --locked
+$env:ANDROID_NDK_HOME = "C:\path\to\Android\Sdk\ndk\27.2.12479018"
+cd rust
+cargo ndk -t arm64-v8a -o ../app/src/main/jniLibs build --release --locked -p pixiv-bridge
+cd ..
 $env:JAVA_HOME = "C:\path\to\jdk-17"
 .\gradlew.bat :app:assembleDebug
 ```
 
-Linux / macOS 使用 `./gradlew :app:assembleDebug`。
+Linux / macOS 使用 `./gradlew :app:assembleDebug`。缺少
+`app/src/main/jniLibs/arm64-v8a/libpixiv_bridge.so` 时 APK 仍能编译，但运行时会出现
+`UnsatisfiedLinkError`。
 
 产物：`app\build\outputs\apk\debug\app-debug.apk`
 
@@ -87,7 +97,8 @@ Release 需要先在 `app/build.gradle.kts` 配置自己的 `signingConfig`，�
    - 「＋」添加另一个账号；有多个账号时出现「切换」；
    - 副标题显示 Cookie 状态和上次检测时间。
 6. （可选，系列模式）点「获取章节列表」，勾选要下载的章节；不拉列表或全选时下载全部。
-7. （合集模式）粘贴任意一章单篇链接，点「查找同系列篇目」，核对勾选后再下载。
+7. （合集模式）粘贴任意一章单篇链接，点「查找同系列篇目」，核对勾选后再下载；
+   或点「按作者全部小说」把该作者全部作品按发布时间列成合集。
 8. 点「开始下载并成书」，等待日志走完。下载期间请保持 App 在前台。
 9. 完成后点「保存到手机」，或「打开 / 分享」。
 10. 右上角「存储管理」可重新导出、清理中间文件或删除作品。
@@ -128,7 +139,7 @@ Cookie、账号和上次输入链接保存在 `shared_prefs/settings.xml`。Andr
 
 ## 已验证
 
-### 0.1.x 基线（2026-12-07，vivo V2425A，Android 17，arm64-v8a）
+### 历史：0.1.x 基线（2026-12-07，vivo V2425A，Android 17，arm64-v8a，Python 版）
 
 - 系列模式：公开系列 `16888806` 走完「元数据/封面/正文 → 标准化 → 合并 TXT → EPUB」全流程。
 - 单篇模式：公开小说 `29815229` 生成约 105 KB 的 EPUB，标题、封面、作者、简介正确。
@@ -137,20 +148,12 @@ Cookie、账号和上次输入链接保存在 `shared_prefs/settings.xml`。Andr
 - Cookie 检测、头像显示、多账号切换与折叠账号卡片正常。
 - 粘贴分享文案自动提取链接并切换模式；「保存到手机」导出文件与源文件一致；
   「清除」会删除记住的 `last_url`。
-- 修复了 Chaquopy 未初始化导致的 `GenericPlatform on Android` 运行时错误
-  （Manifest 增加 `PyApplication`）。
 
-### 0.3.x 功能
+### Rust 核心（当前）
 
-章节勾选、合集自动发现、字数口径、存储管理等 0.3.x 功能，PR 描述中记录已在真机验证；
-本次 0.3.5 审查没有重新逐项真机复测。
-
-### 0.3.5 审查
-
-- `python -m py_compile` 与纯函数单测（中文数字、序章排序、选章后缀）通过。
-- 离线模拟选章下载：记录不匹配时强制重下、匹配时复用，旧正文未进入 EPUB。
-- `:app:assembleDebug` 与 GitHub Actions `main` 构建成功。
-- 尚未逐项真机复测。
+- `cargo test --locked --all-targets`：51 passed（纯逻辑、模板、索引并发、路径校验等）。
+- GitHub Actions `Rust core` 与 `Build APK` 均通过；`:app:assembleDebug` 本地构建通过。
+- Rust 版尚未在真机上逐项复测；网络下载、JNI、EPUB 打包的端到端行为需要真机确认。
 
 ## 修复记录
 
@@ -176,6 +179,16 @@ Cookie、账号和上次输入链接保存在 `shared_prefs/settings.xml`。Andr
   - 非连续选章的输出文件名带实际章号（章号过多时用短哈希），避免两组不同选择互相覆盖。
   - 账号卡片新增「重新检测」与持久化的「有效 / 已失效 / 尚未检测」状态及上次检测时间。
   - 401/403、429 与超时改为中文提示；获取列表或下载遇到 401/403 时同步标记账号失效。
+- **Rust 重写审查修复**：
+  - 恢复多 worker 并发写入 `records.csv` / `metadata.json` / `summary.txt` 的互斥锁，并改为临时文件 + rename 原子替换。
+  - EPUB 插图名只接受纯文件名，拒绝 `../`、绝对路径与目录分隔符，并在规范化后确认仍在插图目录内。
+  - 下载失败保留首个 HTTP/超时原因（写入日志并走 `authError` 分类）；选章复制、格式化、书籍信息写入失败不再静默成功。
+  - 「按作者全部小说」改为 4 线程并发拉详情，失败汇总为 warning，401/403 标记账号失效，书名清理尾部“第X章”。
+  - 标题匹配正则改为静态预编译、LCS 改滚动数组、扩散改为 BFS（O(N²)）。
+  - 修复合集搜索空格编码（`%20`）、补回缺标题超 200 篇/搜索失败警告、`missing` 按 ID 排序保证结果稳定。
+  - JNI 入口统一 `catch_unwind`；修复全角数字日期与超长章节选择数字导致的 panic。
+  - 多卷 EPUB 的卷页补上 `vol` 字段，恢复嵌套目录；模板改为单次替换，避免标题里的 `{body}` 被二次展开。
+  - HTTP 超时改为连接/读/写分别计时，不再把慢速大文件按整次请求截止误杀。
 
 ## 已知限制
 
@@ -187,5 +200,7 @@ Cookie、账号和上次输入链接保存在 `shared_prefs/settings.xml`。Andr
 - 当前产物是固定 sharedDebug 签名的 debug APK（`app/pixivnovel-debug.jks`），同包名可覆盖安装。
 - APK 只包含 arm64-v8a 运行时（不支持 x86_64 模拟器），约 9 MB。
 - 一次只处理一个链接，没有批量队列；并发数固定为 2，章间有延迟，暂无设置项。
-- 仓库没有自动化测试和 LICENSE 文件；分发 APK 或内容前请确认上游仓库许可证与
-  Pixiv 的使用条款。仅建议个人使用。
+- Rust 版尚未真机逐项复测；Pillow 图片压缩（`image_quality`）与 EPUB 样式预设参数未移植，
+  合集标题相似度使用 LCS 近似（与 Python `SequenceMatcher` 略有差异）。
+- 仓库没有 LICENSE 文件；分发 APK 或内容前请确认上游仓库许可证与 Pixiv 的使用条款。
+  仅建议个人使用。

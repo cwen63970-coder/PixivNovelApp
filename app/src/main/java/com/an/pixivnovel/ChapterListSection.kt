@@ -43,6 +43,8 @@ import java.io.RandomAccessFile
 internal fun MainActivity.updateChapterSectionVisibility() {
     if (!chapterSectionBuilt) return
     fetchChaptersButton.visibility = if (singleMode) View.GONE else View.VISIBLE
+    authorModeButton.visibility =
+        if (!singleMode && collectionMode) View.VISIBLE else View.GONE
     chapterPanel.visibility =
         if (!singleMode && chapters.isNotEmpty()) View.VISIBLE else View.GONE
 }
@@ -114,9 +116,10 @@ internal fun MainActivity.buildChapterSection(): LinearLayout {
     ).apply { bottomMargin = dp(10) })
 
     // 按作者汇集：作者全部小说按发布时间排成一本合集（仅合集模式用）
-    section.addView(actionText("按作者全部小说（合集模式，按发布时间）") {
+    authorModeButton = actionText("按作者全部小说（合集模式，按发布时间）") {
         fetchChapters(authorMode = true)
-    })
+    }
+    section.addView(authorModeButton)
 
     chapterPanel = LinearLayout(this).apply {
         orientation = LinearLayout.VERTICAL
@@ -206,11 +209,12 @@ internal fun MainActivity.buildChapterSection(): LinearLayout {
 }
 
 internal fun MainActivity.fetchChapters(authorMode: Boolean = false) {
-    if (singleMode || taskRunning || checkingCookie || fetchingChapters || deleting) return
+    if (taskRunning || checkingCookie || fetchingChapters || deleting) return
     if (authorMode && !collectionMode) {
         toast("按作者汇集请先切换到合集模式")
         return
     }
+    if (singleMode) return
     val requestUrl = urlInput.text.toString().trim()
     if (requestUrl.isEmpty()) {
         toast(if (collectionMode) "请输入任意一章的单篇网址或 ID" else "请输入 Pixiv 系列网址或 ID")

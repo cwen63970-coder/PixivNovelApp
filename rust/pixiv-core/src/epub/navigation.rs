@@ -1,7 +1,7 @@
 //! EPUB manifest、OPF 与两套目录导航的纯生成逻辑。
 //! 对拍 `pixiv_novel_toolkit/epub/navigation.py`。
 
-use crate::epub::html_escape;
+use crate::epub::{fill_template, html_escape};
 use crate::epub::planning::SpineItem;
 use crate::epub::templates::{NAV_TEMPLATE, NCX_TEMPLATE};
 use crate::postprocess::book_info::BookInfo;
@@ -143,10 +143,14 @@ pub fn render_toc_ncx(title: &str, uid: &str, spine_items: &[SpineItem]) -> Stri
             index += 1;
         }
     }
-    NCX_TEMPLATE
-        .replace("{uid}", uid)
-        .replace("{title}", &html_escape(title))
-        .replace("{points}", &points.join("\n"))
+    fill_template(
+        NCX_TEMPLATE,
+        &[
+            ("{uid}", uid),
+            ("{title}", &html_escape(title)),
+            ("{points}", &points.join("\n")),
+        ],
+    )
 }
 
 pub fn render_nav_xhtml(spine_items: &[SpineItem]) -> String {
@@ -190,7 +194,10 @@ pub fn render_nav_xhtml(spine_items: &[SpineItem]) -> String {
             index += 1;
         }
     }
-    NAV_TEMPLATE.replace("{items}", &navigation_items.join("\n"))
+    fill_template(
+        NAV_TEMPLATE,
+        &[("{items}", &navigation_items.join("\n"))],
+    )
 }
 
 fn current_utc_timestamp() -> String {

@@ -110,10 +110,15 @@ pub fn build_series_book(
     }
 
     crate::logging::info("[2/4] 按默认配置标准化章节");
-    BatchTxtFileFormatter::new(&chapters_dir, &standardized_dir)
+    if let Err(error) = BatchTxtFileFormatter::new(&chapters_dir, &standardized_dir)
         .with_punct(options.punct)
         .format_all_files()
-        .ok()?;
+    {
+        let message = format!("标准化失败：{error}");
+        crate::logging::info(&message);
+        scraper.record_error(message);
+        return None;
+    }
     if list_chapter_text_files(&standardized_dir)
         .unwrap_or_default()
         .is_empty()

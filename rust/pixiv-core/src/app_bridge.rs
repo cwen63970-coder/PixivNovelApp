@@ -7,7 +7,7 @@ use crate::chapters::splitting::{
 };
 use crate::downloads::indexes::load_record_rows;
 use crate::downloads::parsing::{
-    clean_filename, clean_html, parse_pixiv_novel_id, parse_pixiv_series_id,
+    clean_filename, clean_html, is_truthy, parse_pixiv_novel_id, parse_pixiv_series_id,
 };
 use crate::downloads::paths::build_series_info_file;
 use crate::downloads::scraper::PixivNovelScraper;
@@ -24,7 +24,7 @@ use crate::quick::{build_series_book, QuickOptions};
 use regex::Regex;
 use serde_json::{json, Value};
 use sha1::{Digest, Sha1};
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
@@ -74,7 +74,8 @@ fn pick_value<'a>(sources: &[&'a Value], keys: &[&str]) -> Option<&'a Value> {
     for source in sources {
         for key in keys {
             if let Some(value) = source.get(*key) {
-                if !value.is_null() && value != &Value::String(String::new()) {
+                // 与 Python 的真值判断一致：0、空串、null、空数组都继续回退。
+                if is_truthy(value) {
                     return Some(value);
                 }
             }
@@ -111,7 +112,7 @@ fn write_single_book_info(
     date_value: &str,
     word_count: f64,
     description: &str,
-) {
+) -> std::io::Result<()> {
     let lines = [
         "书籍信息".to_string(),
         String::new(),
@@ -138,19 +139,21 @@ fn write_single_book_info(
         },
         String::new(),
     ];
-    let _ = std::fs::write(path, lines.join("\n"));
+    std::fs::write(path, lines.join("\n"))
 }
 
-fn normalize_single_chapter(standardized_dir: &Path) {
+fn normalize_single_chapter(standardized_dir: &Path) -> std::io::Result<()> {
     static MARKER: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r"^第[一二三四五六七八九十百千零〇0-9]+章[\s　]+(.+)$").unwrap()
     });
     static NUMBER: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^(\d{1,4})[\s　]").unwrap());
-    let Ok(entries) = std::fs::read_dir(standardized_dir) else {
-        return;
-    };
-    for entry in entries.filter_map(|e| e.ok()) {
-        let name = entry.file_name().to_string_lossy().to_string();
+    // 先取快照再重命名，避免边遍历目录边改目录项。
+    let mut names: Vec<String> = std::fs::read_dir(standardized_dir)?
+        .filter_map(|entry| entry.ok())
+        .map(|entry| entry.file_name().to_string_lossy().to_string())
+        .collect();
+    names.sort();
+    for name in names {
         if !name.to_lowercase().ends_with(".txt") || name.starts_with("000 ") {
             continue;
         }
@@ -158,9 +161,7 @@ fn normalize_single_chapter(standardized_dir: &Path) {
             continue;
         };
         let path = standardized_dir.join(&name);
-        let Ok(content) = std::fs::read_to_string(&path) else {
-            continue;
-        };
+        let content = std::fs::read_to_string(&path)?;
         let mut lines: Vec<String> = content.split('\n').map(str::to_string).collect();
         if lines.is_empty() {
             continue;
@@ -170,7 +171,7 @@ fn normalize_single_chapter(standardized_dir: &Path) {
         };
         let chapter_title = title_caps[1].trim().to_string();
         lines[0] = chapter_title.clone();
-        let _ = std::fs::write(&path, lines.join("\n"));
+        std::fs::write(&path, lines.join("\n"))?;
         let new_name = build_chapter_filename(
             num_caps[1].as_ref(),
             &clean_filename(&chapter_title),
@@ -179,11 +180,12 @@ fn normalize_single_chapter(standardized_dir: &Path) {
         if new_name != name {
             let new_path = standardized_dir.join(&new_name);
             if new_path.exists() {
-                let _ = std::fs::remove_file(&new_path);
+                std::fs::remove_file(&new_path)?;
             }
-            let _ = std::fs::rename(&path, &new_path);
+            std::fs::rename(&path, &new_path)?;
         }
     }
+    Ok(())
 }
 
 fn series_content_metadata(data: &Value) -> HashMap<String, Value> {
@@ -254,7 +256,7 @@ pub fn fetch_series_chapters(url: &str, base_dir: &str, cookie: &str, log_path: 
             Ok(d) => d,
             Err(e) => return err_json(&e),
         };
-        if data.get("error").and_then(Value::as_bool).unwrap_or(false) {
+        if data.get("error").map(is_truthy).unwrap_or(false) {
             return err_json(
                 data.get("message")
                     .and_then(Value::as_str)
@@ -330,7 +332,12 @@ pub fn fetch_series_chapters(url: &str, base_dir: &str, cookie: &str, log_path: 
             } else {
                 let keys = ["contentTitles", "seriesContents", "novels"];
                 keys.iter()
-                    .find_map(|k| body.get(*k).and_then(Value::as_array).cloned())
+                    .find_map(|k| {
+                        body.get(*k)
+                            .and_then(Value::as_array)
+                            .filter(|entries| !entries.is_empty())
+                            .cloned()
+                    })
                     .unwrap_or_default()
             };
             let mut titles: HashMap<String, String> = HashMap::new();
@@ -692,7 +699,9 @@ fn download_selected_and_build(
         );
     } else {
         scraper.update_series_catalog(&series_id, &series_info.title);
-        scraper.save_series_info_txt(&series_id, &series_info);
+        scraper
+            .save_series_info_txt(&series_id, &series_info)
+            .map_err(|e| format!("写入系列信息失败：{e}"))?;
     }
     let (csv_file, metadata_file, summary_file) = if !collection_key.is_empty() {
         (
@@ -753,17 +762,24 @@ fn download_selected_and_build(
         workers.max(1),
         false,
     );
-    let mut failed = failed_mutex.into_inner().unwrap();
+    let mut failed = failed_mutex
+        .into_inner()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     if !failed.is_empty() {
         failed.sort();
-        return Err(format!(
+        let mut message = format!(
             "以下章节下载失败：第{}章。请检查网络或 Cookie 后重试，已下载的章节会自动跳过。",
             failed
                 .iter()
                 .map(|p| p.to_string())
                 .collect::<Vec<_>>()
                 .join("、")
-        ));
+        );
+        // 把首个 HTTP/超时原因带给 err_json，401/403 才能标记 authError。
+        if let Some(detail) = scraper.last_error() {
+            message.push_str(&format!(" 原因：{detail}"));
+        }
+        return Err(message);
     }
     let records = load_record_map(&csv_file);
     let mismatched: Vec<i64> = expected_ids
@@ -786,9 +802,9 @@ fn download_selected_and_build(
     let selected_std = work_dir.join("selected_standardized");
     for d in [&selected_src, &selected_std] {
         if d.is_dir() {
-            let _ = std::fs::remove_dir_all(d);
+            std::fs::remove_dir_all(d).map_err(|e| format!("清理暂存目录失败：{e}"))?;
         }
-        let _ = std::fs::create_dir_all(d);
+        std::fs::create_dir_all(d).map_err(|e| format!("创建暂存目录失败：{e}"))?;
     }
     for position in &positions {
         let matches = chapter_text_files(&chapters_dir, *position);
@@ -798,8 +814,12 @@ fn download_selected_and_build(
         let source = matches
             .iter()
             .max_by_key(|p| p.metadata().and_then(|m| m.modified()).ok())
-            .unwrap();
-        let _ = std::fs::copy(source, selected_src.join(source.file_name().unwrap()));
+            .ok_or_else(|| format!("第{position}章正文文件读取失败"))?;
+        let file_name = source
+            .file_name()
+            .ok_or_else(|| format!("第{position}章正文文件名无效"))?;
+        std::fs::copy(source, selected_src.join(file_name))
+            .map_err(|e| format!("第{position}章正文复制失败：{e}"))?;
     }
     BatchTxtFileFormatter::new(&selected_src, &selected_std)
         .format_all_files()
@@ -896,6 +916,9 @@ pub fn run_quick(
         ..Default::default()
     };
     let Some(result) = build_series_book(&scraper, url, &options) else {
+        if let Some(error) = scraper.take_last_error() {
+            return err_json(&error);
+        }
         return err_json("下载或成书失败，请查看运行日志");
     };
     let chapters_dir =
@@ -937,7 +960,10 @@ pub fn run_single(novel_target: &str, base_dir: &str, cookie: &str, log_path: &s
     };
     let scraper = PixivNovelScraper::new(cookie, base);
     if !scraper.download_novel(&novel_id, "1", None, None, None, None, false) {
-        return err_json("单篇下载失败，请查看运行日志");
+        let error = scraper
+            .take_last_error()
+            .unwrap_or_else(|| "单篇下载失败，请查看运行日志".to_string());
+        return err_json(&error);
     }
     let work_dir = scraper.build_novel_output_dir(&novel_id);
     let chapters_dir = scraper.build_chapters_dir(&work_dir);
@@ -1024,17 +1050,24 @@ pub fn run_single(novel_target: &str, base_dir: &str, cookie: &str, log_path: &s
         }
     }
 
-    let _ = BatchTxtFileFormatter::new(&chapters_dir, &standardized_dir).format_all_files();
-    normalize_single_chapter(&standardized_dir);
+    if let Err(error) = BatchTxtFileFormatter::new(&chapters_dir, &standardized_dir).format_all_files()
+    {
+        return err_json(&format!("标准化失败：{error}"));
+    }
+    if let Err(error) = normalize_single_chapter(&standardized_dir) {
+        return err_json(&format!("整理单篇章节失败：{error}"));
+    }
     let info_path = standardized_dir.join("000 书籍信息.txt");
-    write_single_book_info(
+    if let Err(error) = write_single_book_info(
         &info_path,
         &title,
         &author,
         &date_value,
         word_count,
         &description,
-    );
+    ) {
+        return err_json(&format!("写入书籍信息失败：{error}"));
+    }
 
     let stem = sanitize_output_stem(&title, &format!("novel_{novel_id}"));
     let txt_file = work_dir.join(format!("{stem}.txt"));
@@ -1242,18 +1275,41 @@ fn strip_noise_suffix(title: &str) -> String {
     }
 }
 
+static CHAPTER_PATTERNS: LazyLock<Vec<Regex>> = LazyLock::new(|| {
+    [
+        r"第\s*([0-9]+|[零〇一二两三四五六七八九十百千万]+)\s*[章回话節节]",
+        r"(?i)(?:chapter|chap\.?|episode|ep\.?)\s*([0-9]+)",
+        r"[（(]\s*([0-9]+|[零〇一二两三四五六七八九十百千万]+|终)\s*[）)]\s*$",
+        r"篇\s*([0-9]+|[零〇一二两三四五六七八九十百千万]+)\s*$",
+        r"[\s\-_~～]([0-9]+)\s*$",
+    ]
+    .iter()
+    .map(|pattern| Regex::new(pattern).unwrap())
+    .collect()
+});
+
+static LEADING_CHAPTER_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^\s*([0-9]+|[零〇一二两三四五六七八九十百千万]+|终)\s*[、.．]\s*").unwrap()
+});
+
+static CHAPTER_MARKER_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"第\s*(?:[0-9]+|[零〇一二两三四五六七八九十百千万]+)\s*[章回话節节]").unwrap()
+});
+
+static BRACKET_TITLE_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"《(.+?)》").unwrap());
+
+static TRAILING_SEPARATOR_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"[\s\-_~～:：·・]+$").unwrap());
+
 fn extract_chapter_number(title: &str) -> Option<i64> {
     static PROLOGUE: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r"^\s*(?:序章|序言|楔子|引子|前言)(?:[\s:：·・、.．]|$)").unwrap()
-    });
-    static LEADING: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"^\s*([0-9]+|[零〇一二两三四五六七八九十百千万]+|终)\s*[、.．]\s*").unwrap()
     });
     let title = strip_noise_suffix(title);
     if PROLOGUE.is_match(&title) {
         return Some(0);
     }
-    if let Some(caps) = LEADING.captures(&title) {
+    if let Some(caps) = LEADING_CHAPTER_RE.captures(&title) {
         let g = &caps[1];
         if g == "终" {
             return Some(10000);
@@ -1262,23 +1318,14 @@ fn extract_chapter_number(title: &str) -> Option<i64> {
             return Some(n);
         }
     }
-    let patterns = [
-        r"第\s*([0-9]+|[零〇一二两三四五六七八九十百千万]+)\s*[章回话節节]",
-        r"(?i)(?:chapter|chap\.?|episode|ep\.?)\s*([0-9]+)",
-        r"[（(]\s*([0-9]+|[零〇一二两三四五六七八九十百千万]+|终)\s*[）)]\s*$",
-        r"篇\s*([0-9]+|[零〇一二两三四五六七八九十百千万]+)\s*$",
-        r"[\s\-_~～]([0-9]+)\s*$",
-    ];
-    for pat in patterns {
-        if let Ok(re) = Regex::new(pat) {
-            if let Some(caps) = re.captures(&title) {
-                let g = &caps[1];
-                if g == "终" {
-                    return Some(10000);
-                }
-                if let Some(n) = parse_chinese_number(g) {
-                    return Some(n);
-                }
+    for re in CHAPTER_PATTERNS.iter() {
+        if let Some(caps) = re.captures(&title) {
+            let g = &caps[1];
+            if g == "终" {
+                return Some(10000);
+            }
+            if let Some(n) = parse_chinese_number(g) {
+                return Some(n);
             }
         }
     }
@@ -1287,51 +1334,26 @@ fn extract_chapter_number(title: &str) -> Option<i64> {
 
 fn extract_book_title(title: &str) -> String {
     let title = strip_noise_suffix(title.trim());
-    static BRACKET: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"《(.+?)》").unwrap());
-    if let Some(caps) = BRACKET.captures(&title) {
+    if let Some(caps) = BRACKET_TITLE_RE.captures(&title) {
         return caps[1].trim().to_string();
     }
-    static LEADING: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"^\s*([0-9]+|[零〇一二两三四五六七八九十百千万]+|终)\s*[、.．]\s*").unwrap()
-    });
-    static MARKER: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"第\s*(?:[0-9]+|[零〇一二两三四五六七八九十百千万]+)\s*[章回话節节]").unwrap()
-    });
-    let mut core = LEADING.replace(&title, "").to_string();
-    if let Some(m) = MARKER.find(&core) {
+    let mut core = LEADING_CHAPTER_RE.replace(&title, "").to_string();
+    if let Some(m) = CHAPTER_MARKER_RE.find(&core) {
         if core[..m.start()].chars().count() >= 2 {
             core = core[..m.start()].to_string();
         } else {
-            for pat in [
-                r"第\s*(?:[0-9]+|[零〇一二两三四五六七八九十百千万]+)\s*[章回话節节]",
-                r"(?i)(?:chapter|chap\.?|episode|ep\.?)\s*(?:[0-9]+)",
-                r"[（(]\s*(?:[0-9]+|[零〇一二两三四五六七八九十百千万]+|终)\s*[）)]\s*$",
-                r"篇\s*(?:[0-9]+|[零〇一二两三四五六七八九十百千万]+)\s*$",
-                r"[\s\-_~～](?:[0-9]+)\s*$",
-            ] {
-                if let Ok(re) = Regex::new(pat) {
-                    core = re.replace_all(&core, "").to_string();
-                }
+            for re in CHAPTER_PATTERNS.iter() {
+                core = re.replace_all(&core, "").to_string();
             }
             core = core.split([':', '：']).next().unwrap_or("").to_string();
         }
     } else {
-        for pat in [
-            r"第\s*(?:[0-9]+|[零〇一二两三四五六七八九十百千万]+)\s*[章回话節节]",
-            r"(?i)(?:chapter|chap\.?|episode|ep\.?)\s*(?:[0-9]+)",
-            r"[（(]\s*(?:[0-9]+|[零〇一二两三四五六七八九十百千万]+|终)\s*[）)]\s*$",
-            r"篇\s*(?:[0-9]+|[零〇一二两三四五六七八九十百千万]+)\s*$",
-            r"[\s\-_~～](?:[0-9]+)\s*$",
-        ] {
-            if let Ok(re) = Regex::new(pat) {
-                core = re.replace_all(&core, "").to_string();
-            }
+        for re in CHAPTER_PATTERNS.iter() {
+            core = re.replace_all(&core, "").to_string();
         }
         core = core.split([':', '：']).next().unwrap_or("").to_string();
     }
-    if let Ok(re) = Regex::new(r"[\s\-_~～:：·・]+$") {
-        core = re.replace_all(&core, "").to_string();
-    }
+    core = TRAILING_SEPARATOR_RE.replace_all(&core, "").to_string();
     let core = core
         .trim_matches(|c| " 《》【】[]()（）".contains(c))
         .to_string();
@@ -1352,25 +1374,18 @@ fn normalize_title(text: &str) -> String {
 }
 
 fn strip_chapter_markers(title: &str) -> String {
-    let mut text = strip_noise_suffix(title);
-    if let Ok(re) = Regex::new(r"^\s*([0-9]+|[零〇一二两三四五六七八九十百千万]+|终)\s*[、.．]\s*")
-    {
-        text = re.replace(&text, "").to_string();
-    }
-    if let Ok(re) =
-        Regex::new(r"第\s*(?:[0-9]+|[零〇一二两三四五六七八九十百千万]+)\s*[章回话節节]")
-    {
-        text = re.replace_all(&text, "").to_string();
-    }
-    if let Ok(re) =
+    static BRACKET_NUM: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r"[（(]\s*(?:[0-9]+|[零〇一二两三四五六七八九十百千万]+|终)\s*[）)]\s*$")
-    {
-        text = re.replace(&text, "").to_string();
-    }
-    if let Ok(re) = Regex::new(r"篇\s*(?:[0-9]+|[零〇一二两三四五六七八九十百千万]+)\s*$")
-    {
-        text = re.replace(&text, "篇").to_string();
-    }
+            .unwrap()
+    });
+    static PIAN: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"篇\s*(?:[0-9]+|[零〇一二两三四五六七八九十百千万]+)\s*$").unwrap()
+    });
+    let mut text = strip_noise_suffix(title);
+    text = LEADING_CHAPTER_RE.replace(&text, "").to_string();
+    text = CHAPTER_MARKER_RE.replace_all(&text, "").to_string();
+    text = BRACKET_NUM.replace(&text, "").to_string();
+    text = PIAN.replace(&text, "篇").to_string();
     strip_noise_suffix(&text)
 }
 
@@ -1380,17 +1395,20 @@ fn lcs_ratio(a: &str, b: &str) -> f64 {
     if x.is_empty() && y.is_empty() {
         return 1.0;
     }
-    let mut dp = vec![vec![0usize; y.len() + 1]; x.len() + 1];
-    for i in 0..x.len() {
-        for j in 0..y.len() {
-            dp[i + 1][j + 1] = if x[i] == y[j] {
-                dp[i][j] + 1
+    // 两行滚动数组，避免每次匹配分配 O(L²) 矩阵。
+    let mut prev = vec![0usize; y.len() + 1];
+    let mut curr = vec![0usize; y.len() + 1];
+    for &cx in &x {
+        for (j, &cy) in y.iter().enumerate() {
+            curr[j + 1] = if cx == cy {
+                prev[j] + 1
             } else {
-                dp[i][j + 1].max(dp[i + 1][j])
+                prev[j + 1].max(curr[j])
             };
         }
+        std::mem::swap(&mut prev, &mut curr);
     }
-    (2.0 * dp[x.len()][y.len()] as f64) / (x.len() + y.len()) as f64
+    (2.0 * prev[y.len()] as f64) / (x.len() + y.len()) as f64
 }
 
 fn titles_match(book_title: &str, candidate_title: &str, seed_title: &str) -> bool {
@@ -1484,10 +1502,7 @@ pub fn fetch_collection_chapters(
         Ok(d) => d,
         Err(e) => return err_json(&e),
     };
-    if detail
-        .get("error")
-        .and_then(Value::as_bool)
-        .unwrap_or(false)
+    if detail.get("error").map(is_truthy).unwrap_or(false)
     {
         return err_json(
             detail
@@ -1530,10 +1545,7 @@ pub fn fetch_collection_chapters(
         Some(25),
         "author works request",
     ) {
-        if !profile
-            .get("error")
-            .and_then(Value::as_bool)
-            .unwrap_or(false)
+        if !profile.get("error").map(is_truthy).unwrap_or(false)
         {
             let novels = profile
                 .get("body")
@@ -1572,11 +1584,21 @@ pub fn fetch_collection_chapters(
         warnings.push("作者作品列表获取失败，可能漏掉部分篇目".to_string());
     }
 
-    let missing: Vec<String> = candidates
+    let mut missing: Vec<String> = candidates
         .iter()
         .filter(|(_, v)| value_string_field(v, "title").trim().is_empty())
         .map(|(k, _)| k.clone())
         .collect();
+    // HashMap 迭代顺序随机；按 ID 排序后再截断，保证每次结果一致。
+    missing.sort_by_key(|id| id.parse::<i64>().unwrap_or(i64::MAX));
+    if missing.len() > 200 {
+        let message = format!(
+            "作者作品过多，{} 篇缺标题未补全，可能漏掉部分篇目",
+            missing.len() - 200
+        );
+        crate::logging::info(&message);
+        warnings.push(message);
+    }
     if !missing.is_empty() {
         // 原 Python 这里是 ThreadPoolExecutor(max_workers=4) 并发补详情。
         let fill_tasks: Vec<(String, String)> = missing
@@ -1613,23 +1635,40 @@ pub fn fetch_collection_chapters(
             4,
             false,
         );
-        for (item_id, value) in found.into_inner().unwrap() {
+        for (item_id, value) in found
+            .into_inner()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+        {
             candidates.insert(item_id, value);
         }
     }
 
     let keyword: String = book_title.chars().take(16).collect();
-    let encoded: String = url::form_urlencoded::byte_serialize(keyword.as_bytes()).collect();
+    // 路径段里的空格必须是 %20；byte_serialize 编成 '+' 会被 Pixiv 当作字面加号。
+    let encoded: String = url::form_urlencoded::byte_serialize(keyword.as_bytes())
+        .collect::<String>()
+        .replace('+', "%20");
     for page in 1..=5 {
         let u = format!("https://www.pixiv.net/ajax/search/novels/{encoded}?word={encoded}&order=date_d&mode=all&p={page}&s_mode=s_tag&type=all&lang=zh");
-        let Ok(search) = scraper.request_json(&u, Some(25), "novel title search request") else {
-            break;
+        let search = match scraper.request_json(&u, Some(25), "novel title search request") {
+            Ok(value) => value,
+            Err(error) => {
+                let message = format!("标题搜索失败：{error}");
+                crate::logging::info(&message);
+                warnings.push(message);
+                break;
+            }
         };
-        if search
-            .get("error")
-            .and_then(Value::as_bool)
-            .unwrap_or(false)
-        {
+        if search.get("error").map(is_truthy).unwrap_or(false) {
+            let message = format!(
+                "标题搜索返回错误：{}",
+                search
+                    .get("message")
+                    .and_then(Value::as_str)
+                    .unwrap_or("未知原因")
+            );
+            crate::logging::info(&message);
+            warnings.push(message);
             break;
         }
         let data = search
@@ -1686,8 +1725,6 @@ pub fn fetch_collection_chapters(
                 .unwrap_or(json!(0)),
             upload_date: value_string_field(item, "uploadDate")
                 .trim()
-                .to_string()
-                .to_string()
                 .to_string(),
         });
     }
@@ -1706,27 +1743,26 @@ pub fn fetch_collection_chapters(
 
     let mut matched: Vec<PoolItem> = Vec::new();
     let mut matched_ids: HashSet<String> = HashSet::new();
-    for item in &pool {
+    let mut queue: VecDeque<usize> = VecDeque::new();
+    for (idx, item) in pool.iter().enumerate() {
         if item.id == novel_id || titles_match(&book_title, &item.title, &seed_title) {
             matched.push(item.clone());
             matched_ids.insert(item.id.clone());
+            queue.push_back(idx);
         }
     }
-    let mut changed = true;
-    while changed {
-        changed = false;
-        let references: Vec<String> = matched.iter().map(|i| i.title.clone()).collect();
-        for item in &pool {
+    // 每个新认定的篇目只作为参照扫描一遍未匹配池：最多 O(N²) 次比较，
+    // 避免原来的 while changed 在链式扩散时退化成 O(N³)。
+    while let Some(ref_idx) = queue.pop_front() {
+        let reference = pool[ref_idx].title.clone();
+        for (idx, item) in pool.iter().enumerate() {
             if matched_ids.contains(&item.id) {
                 continue;
             }
-            if references
-                .iter()
-                .any(|r| titles_match(&book_title, &item.title, r))
-            {
+            if titles_match(&book_title, &item.title, &reference) {
                 matched.push(item.clone());
                 matched_ids.insert(item.id.clone());
-                changed = true;
+                queue.push_back(idx);
             }
         }
     }
@@ -1821,6 +1857,9 @@ mod tests {
         assert_eq!(extract_chapter_number("序章"), Some(0));
         assert_eq!(extract_book_title("《测试书》 第3章"), "测试书");
         assert!(titles_match("测试书", "测试书 第3章 标题", ""));
+        assert_eq!(clean_author_book_title("小绿茶 第"), "小绿茶");
+        assert_eq!(clean_author_book_title("小绿茶 第12章"), "小绿茶");
+        assert_eq!(clean_author_book_title("小绿茶 第十二章 副标题"), "小绿茶");
     }
 }
 
@@ -1873,10 +1912,7 @@ pub fn fetch_author_novels(url: &str, base_dir: &str, cookie: &str, log_path: &s
         Ok(d) => d,
         Err(e) => return err_json(&e),
     };
-    if detail
-        .get("error")
-        .and_then(Value::as_bool)
-        .unwrap_or(false)
+    if detail.get("error").map(is_truthy).unwrap_or(false)
     {
         return err_json(
             detail
@@ -1900,10 +1936,7 @@ pub fn fetch_author_novels(url: &str, base_dir: &str, cookie: &str, log_path: &s
         Ok(v) => v,
         Err(e) => return err_json(&e),
     };
-    if profile
-        .get("error")
-        .and_then(Value::as_bool)
-        .unwrap_or(false)
+    if profile.get("error").map(is_truthy).unwrap_or(false)
     {
         return err_json(
             profile
@@ -1943,65 +1976,143 @@ pub fn fetch_author_novels(url: &str, base_dir: &str, cookie: &str, log_path: &s
         }
         _ => {}
     }
-    ids.sort();
+    ids.sort_by_key(|id| id.parse::<u64>().unwrap_or(u64::MAX));
     ids.dedup();
     if ids.is_empty() {
         return err_json("作者作品列表为空");
     }
 
-    let mut items: Vec<Value> = Vec::new();
-    for id in &ids {
-        let Ok(d) = scraper.request_json(
+    let mut warnings: Vec<String> = Vec::new();
+    let items_mutex: std::sync::Mutex<Vec<Value>> = std::sync::Mutex::new(Vec::new());
+    let failures_mutex: std::sync::Mutex<Vec<(String, String)>> =
+        std::sync::Mutex::new(Vec::new());
+    let auth_error_mutex: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+    let tasks: Vec<(String, String)> = ids
+        .iter()
+        .map(|id| (id.clone(), String::new()))
+        .collect();
+    execute_series_tasks(
+        &tasks,
+        |(id, _)| match scraper.request_json(
             &crate::downloads::endpoints::novel_detail_url(id),
             Some(25),
             "author novel detail request",
-        ) else {
-            continue;
-        };
-        let b = d.get("body").cloned().unwrap_or(Value::Null);
-        let title = value_string_field(&b, "title").trim().to_string();
-        if title.is_empty() {
-            continue;
-        }
-        let uid = value_string_field(&b, "userId").trim().to_string();
-        if !uid.is_empty() && uid != author_id {
-            continue;
-        }
-        let word_count = b
-            .get("characterCount")
-            .or_else(|| b.get("textCount"))
-            .or_else(|| b.get("wordCount"))
-            .cloned()
-            .unwrap_or(json!(0));
-        let upload_date = {
-            let u = value_string_field(&b, "uploadDate");
-            if u.is_empty() {
-                value_string_field(&b, "createDate")
-            } else {
-                u
+        ) {
+            Ok(d) => {
+                if d.get("error").map(is_truthy).unwrap_or(false) {
+                    let message = d
+                        .get("message")
+                        .and_then(Value::as_str)
+                        .unwrap_or("novel api error")
+                        .to_string();
+                    failures_mutex
+                        .lock()
+                        .unwrap_or_else(|p| p.into_inner())
+                        .push((id.clone(), message));
+                    return false;
+                }
+                let b = d.get("body").cloned().unwrap_or(Value::Null);
+                let title = value_string_field(&b, "title").trim().to_string();
+                if title.is_empty() {
+                    failures_mutex
+                        .lock()
+                        .unwrap_or_else(|p| p.into_inner())
+                        .push((id.clone(), "缺少标题".to_string()));
+                    return false;
+                }
+                let uid = value_string_field(&b, "userId").trim().to_string();
+                if !uid.is_empty() && uid != author_id {
+                    return true;
+                }
+                let word_count = b
+                    .get("characterCount")
+                    .filter(|v| is_truthy(v))
+                    .or_else(|| b.get("textCount").filter(|v| is_truthy(v)))
+                    .or_else(|| b.get("wordCount").filter(|v| is_truthy(v)))
+                    .cloned()
+                    .unwrap_or(json!(0));
+                let upload_date = {
+                    let u = value_string_field(&b, "uploadDate");
+                    if u.is_empty() {
+                        value_string_field(&b, "createDate")
+                    } else {
+                        u
+                    }
+                };
+                items_mutex
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .push(json!({
+                        "id": id, "title": title, "wordCount": word_count, "uploadDate": upload_date
+                    }));
+                true
             }
-        };
-        items.push(
-            json!({"id": id, "title": title, "wordCount": word_count, "uploadDate": upload_date}),
-        );
+            Err(error) => {
+                if error.contains("HTTP status 401") || error.contains("HTTP status 403") {
+                    let mut guard = auth_error_mutex
+                        .lock()
+                        .unwrap_or_else(|p| p.into_inner());
+                    if guard.is_none() {
+                        *guard = Some(error.clone());
+                    }
+                }
+                failures_mutex
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .push((id.clone(), error));
+                false
+            }
+        },
+        4,
+        false,
+    );
+    if let Some(error) = auth_error_mutex
+        .into_inner()
+        .unwrap_or_else(|p| p.into_inner())
+    {
+        return err_json(&error);
     }
+    let mut items = items_mutex
+        .into_inner()
+        .unwrap_or_else(|p| p.into_inner());
+    let failures = failures_mutex
+        .into_inner()
+        .unwrap_or_else(|p| p.into_inner());
     if items.is_empty() {
+        if let Some((_, first_error)) = failures.first() {
+            return err_json(&format!("没有找到该作者的小说：{first_error}"));
+        }
         return err_json("没有找到该作者的小说");
+    }
+    if !failures.is_empty() {
+        let sample = failures
+            .first()
+            .map(|(_, error)| error.clone())
+            .unwrap_or_default();
+        warnings.push(format!(
+            "{} 篇作品详情获取失败，已跳过（{}）",
+            failures.len(),
+            sample
+        ));
     }
     // 按 uploadDate 升序（发布时间顺序），相同时按 id 数字升序
     items.sort_by(|a, b| {
-        let ak = (
-            a["uploadDate"].as_str().unwrap_or("").to_string(),
-            a["id"].as_str().unwrap_or("").to_string(),
-        );
-        let bk = (
-            b["uploadDate"].as_str().unwrap_or("").to_string(),
-            b["id"].as_str().unwrap_or("").to_string(),
-        );
-        ak.cmp(&bk)
+        let ad = a["uploadDate"].as_str().unwrap_or("");
+        let bd = b["uploadDate"].as_str().unwrap_or("");
+        ad.cmp(bd).then_with(|| {
+            let ai = a["id"]
+                .as_str()
+                .and_then(|s| s.parse::<u64>().ok())
+                .unwrap_or(u64::MAX);
+            let bi = b["id"]
+                .as_str()
+                .and_then(|s| s.parse::<u64>().ok())
+                .unwrap_or(u64::MAX);
+            ai.cmp(&bi)
+        })
     });
 
-    // 用作者全部题目的最长公共前缀当默认书名（“小绿茶…” -> “小绿茶”）
+    // 用作者全部题目的最长公共前缀当默认书名（“小绿茶 第1章…” -> “小绿茶”）
     let titles: Vec<Vec<char>> = items
         .iter()
         .map(|i| i["title"].as_str().unwrap_or("").chars().collect())
@@ -2014,12 +2125,8 @@ pub fn fetch_author_novels(url: &str, base_dir: &str, cookie: &str, log_path: &s
         }
         prefix.truncate(i);
     }
-    let mut book_title: String = prefix
-        .into_iter()
-        .collect::<String>()
-        .trim()
-        .trim_end_matches([' ', '，', '、', '。', '.'])
-        .to_string();
+    let raw_prefix: String = prefix.into_iter().collect();
+    let mut book_title = clean_author_book_title(&raw_prefix);
     if book_title.chars().count() < 2 {
         book_title = format!("作者合集_{author_id}");
     }
@@ -2044,6 +2151,25 @@ pub fn fetch_author_novels(url: &str, base_dir: &str, cookie: &str, log_path: &s
     crate::logging::info(&format!("按作者汇集完成：{} 篇", chapters.len()));
     to_json_string(&json!({
         "ok": true, "collectionKey": collection_key, "title": book_title,
-        "author": author, "total": chapters.len(), "chapters": chapters, "warnings": []
+        "author": author, "total": chapters.len(), "chapters": chapters, "warnings": warnings
     }))
+}
+
+fn clean_author_book_title(prefix: &str) -> String {
+    static TRAILING_CHAPTER: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?:第\s*(?:[0-9]+|[零〇一二两三四五六七八九十百千万]+)?\s*[章回话節节篇]?)\s*$")
+            .unwrap()
+    });
+    let mut text = extract_book_title(prefix);
+    loop {
+        let before = text.clone();
+        text = TRAILING_CHAPTER.replace(&text, "").to_string();
+        text = text
+            .trim_end_matches([' ', '，', '、', '。', '.', '：', ':', '·', '・', '-', '_'])
+            .to_string();
+        if text == before {
+            break;
+        }
+    }
+    text
 }

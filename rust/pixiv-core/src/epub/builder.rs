@@ -5,7 +5,7 @@
 use crate::chapters::markers::parse_chapter_marker;
 use crate::chapters::overlay::collect_text_overlay;
 use crate::chapters::volumes::{load_volumes_file, Volume};
-use crate::epub::html_escape;
+use crate::epub::{fill_template, html_escape};
 use crate::epub::illustrations::{
     parse_illustrations_file, IllustrationMap, ILLUSTRATION_MARKER_RE,
 };
@@ -27,6 +27,19 @@ use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipWriter};
 
 static LEADING_DIGITS_SPACE_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\d+\s*").unwrap());
+
+/// 只接受纯文件名（单个 Normal 路径分量），拒绝目录分隔符、绝对路径与 `..`。
+fn safe_image_name(name: &str) -> Option<String> {
+    let name = name.trim();
+    if name.is_empty() || name.contains('/') || name.contains('\\') || name.contains('\0') {
+        return None;
+    }
+    let mut components = Path::new(name).components();
+    match (components.next(), components.next()) {
+        (Some(std::path::Component::Normal(_)), None) => Some(name.to_string()),
+        _ => None,
+    }
+}
 
 fn mtime(path: &Path) -> std::time::SystemTime {
     std::fs::metadata(path)
@@ -55,7 +68,7 @@ pub struct EpubBuilder {
     pub vol_style: VolumeStyle,
     pub cover: Option<PathBuf>,
     pub illustrations_file: Option<PathBuf>,
-    pub used_images: HashMap<String, Vec<u8>>,
+    pub used_images: HashMap<String, PathBuf>,
 }
 
 impl EpubBuilder {
@@ -151,18 +164,29 @@ impl EpubBuilder {
     }
 
     fn find_image(&self, img_name: &str) -> Option<PathBuf> {
-        self.find_illustration_dirs()
-            .into_iter()
-            .map(|d| d.join(img_name))
-            .find(|p| p.is_file())
+        let name = safe_image_name(img_name)?;
+        for dir in self.find_illustration_dirs() {
+            let candidate = dir.join(&name);
+            if !candidate.is_file() {
+                continue;
+            }
+            // 双保险：规范化后必须仍位于插图目录内，拒绝 ../ 与绝对路径。
+            if let (Ok(root), Ok(real)) = (dir.canonicalize(), candidate.canonicalize()) {
+                if real.starts_with(&root) {
+                    return Some(real);
+                }
+            }
+        }
+        None
     }
 
     fn image_html(&mut self, img_name: &str, desc: Option<&[String]>) -> Option<String> {
-        let path = self.find_image(img_name)?;
-        let data = std::fs::read(&path).ok()?;
-        self.used_images.insert(img_name.to_string(), data);
-        let mut html =
-            format!("<div class=\"illustration\"><img src=\"img/{img_name}\" alt=\"插图\"/>");
+        let img_name = safe_image_name(img_name)?;
+        let path = self.find_image(&img_name)?;
+        let src = html_escape(&format!("img/{img_name}"));
+        // 只保存路径，打包时再读文件，避免把整本插图同时留在内存里。
+        self.used_images.insert(img_name.clone(), path);
+        let mut html = format!("<div class=\"illustration\"><img src=\"{src}\" alt=\"插图\"/>");
         if let Some(desc) = desc {
             if !desc.is_empty() {
                 let desc_text = desc
@@ -512,17 +536,26 @@ impl EpubBuilder {
                     zip.start_file(format!("OEBPS/{}", cover_img_name.as_ref()?), deflated)
                         .ok()?;
                     zip.write_all(&data).ok()?;
-                    let page = templates::COVER_TEMPLATE
-                        .replace("{img}", spine_items[index].img.as_deref().unwrap_or(""));
+                    let page = fill_template(
+                        templates::COVER_TEMPLATE,
+                        &[(
+                            "{img}",
+                            &html_escape(spine_items[index].img.as_deref().unwrap_or("")),
+                        )],
+                    );
                     zip.start_file(format!("OEBPS/{}", spine_items[index].fname), deflated)
                         .ok()?;
                     zip.write_all(page.as_bytes()).ok()?;
                 }
                 "info" => {
                     let body = build_book_info_body(&info, &title, &author, self.maker.as_deref());
-                    let page = templates::BOOK_INFO_TEMPLATE
-                        .replace("{title}", &html_escape(&spine_items[index].title))
-                        .replace("{body}", &body);
+                    let page = fill_template(
+                        templates::BOOK_INFO_TEMPLATE,
+                        &[
+                            ("{title}", &html_escape(&spine_items[index].title)),
+                            ("{body}", &body),
+                        ],
+                    );
                     zip.start_file(format!("OEBPS/{}", spine_items[index].fname), deflated)
                         .ok()?;
                     zip.write_all(page.as_bytes()).ok()?;
@@ -530,9 +563,13 @@ impl EpubBuilder {
                 "vol" => {
                     let content =
                         build_volume_title_html(&spine_items[index].title, &self.vol_style);
-                    let page = templates::VOLUME_TEMPLATE
-                        .replace("{name}", &html_escape(&spine_items[index].title))
-                        .replace("{content}", &content);
+                    let page = fill_template(
+                        templates::VOLUME_TEMPLATE,
+                        &[
+                            ("{name}", &html_escape(&spine_items[index].title)),
+                            ("{content}", &content),
+                        ],
+                    );
                     zip.start_file(format!("OEBPS/{}", spine_items[index].fname), deflated)
                         .ok()?;
                     zip.write_all(page.as_bytes()).ok()?;
@@ -550,10 +587,14 @@ impl EpubBuilder {
                         &illu_map,
                     );
                     let title_html = build_chapter_title_html(&resolved_title, &self.title_style);
-                    let page = templates::CHAPTER_TEMPLATE
-                        .replace("{title}", &html_escape(&resolved_title))
-                        .replace("{title_html}", &title_html)
-                        .replace("{body}", &body);
+                    let page = fill_template(
+                        templates::CHAPTER_TEMPLATE,
+                        &[
+                            ("{title}", &html_escape(&resolved_title)),
+                            ("{title_html}", &title_html),
+                            ("{body}", &body),
+                        ],
+                    );
                     zip.start_file(format!("OEBPS/{}", spine_items[index].fname), deflated)
                         .ok()?;
                     zip.write_all(page.as_bytes()).ok()?;
@@ -565,8 +606,10 @@ impl EpubBuilder {
         let mut used_names: Vec<String> = self.used_images.keys().cloned().collect();
         used_names.sort();
         for name in &used_names {
+            let path = self.used_images.get(name)?;
+            let bytes = std::fs::read(path).ok()?;
             zip.start_file(format!("OEBPS/img/{name}"), deflated).ok()?;
-            zip.write_all(&self.used_images[name]).ok()?;
+            zip.write_all(&bytes).ok()?;
         }
         let opf = render_content_opf(
             &title,
@@ -595,6 +638,69 @@ impl EpubBuilder {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn image_names_cannot_escape_illustration_dir() {
+        assert!(safe_image_name("ch001_a.jpg").is_some());
+        assert!(safe_image_name("插图 1.png").is_some());
+        assert!(safe_image_name("../../shared_prefs/settings.xml").is_none());
+        assert!(safe_image_name("/data/user/0/x/shared_prefs/settings.xml").is_none());
+        assert!(safe_image_name("a/b.jpg").is_none());
+        assert!(safe_image_name("..").is_none());
+        assert!(safe_image_name("").is_none());
+    }
+
+    #[test]
+    fn template_values_are_not_expanded_twice() {
+        let rendered = crate::epub::fill_template(
+            "<title>{title}</title><body>{body}</body>",
+            &[("{title}", "第一章 {body}"), ("{body}", "<p>正文</p>")],
+        );
+        assert_eq!(
+            rendered,
+            "<title>第一章 {body}</title><body><p>正文</p></body>"
+        );
+    }
+
+    #[test]
+    fn illustration_traversal_is_not_embedded() {
+        let dir = std::env::temp_dir().join(format!(
+            "pixiv-core-builder-traversal-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let std_dir = dir.join("standardized");
+        let illu_dir = dir.join("illustrations");
+        std::fs::create_dir_all(&std_dir).unwrap();
+        std::fs::create_dir_all(&illu_dir).unwrap();
+        std::fs::write(dir.join("secret.txt"), b"SECRET-COOKIE-CONTENT").unwrap();
+        std::fs::write(illu_dir.join("ok.png"), b"PNGDATA").unwrap();
+        std::fs::write(
+            std_dir.join("001 第一章.txt"),
+            "第一章\n【插图: ../secret.txt】\n【插图: ok.png】\n",
+        )
+        .unwrap();
+        let out = dir.join("out.epub");
+        let mut builder = EpubBuilder::new(vec![std_dir], &out);
+        builder.title = Some("测试".into());
+        builder.author = Some("作者".into());
+        assert!(builder.build().is_some());
+        let file = std::fs::File::open(&out).unwrap();
+        let mut archive = zip::ZipArchive::new(file).unwrap();
+        let mut names = Vec::new();
+        let mut contents = Vec::new();
+        for i in 0..archive.len() {
+            let mut entry = archive.by_index(i).unwrap();
+            names.push(entry.name().to_string());
+            let mut buf = Vec::new();
+            std::io::Read::read_to_end(&mut entry, &mut buf).unwrap();
+            contents.extend_from_slice(&buf);
+        }
+        let text = String::from_utf8_lossy(&contents);
+        assert!(!text.contains("SECRET-COOKIE-CONTENT"));
+        assert!(names.iter().any(|n| n == "OEBPS/img/ok.png"), "{names:?}");
+        assert!(text.contains("PNGDATA"));
+    }
 
     #[test]
     fn build_minimal_epub() {
